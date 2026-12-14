@@ -65,11 +65,31 @@ class DashboardController extends Controller
             'total_alpa' => $monthlyAttendances->where('keterangan', 'ALPA')->count(),
         ];
 
-        // Base Query Aktivitas Tahunan untuk PJLP ini
-        $allYearActivities = Activity::where('user_id', $user->id)
+        // Base Query Aktivitas Tahunan untuk PJLP ini (agregasi langsung di SQL tanpa hydrasi ribuan model)
+        $yearAggRows = Activity::where('user_id', $user->id)
             ->whereBetween('tanggal', ["{$year}-01-01", "{$year}-12-31"])
-            ->get(['tanggal', 'status_validasi']);
-        $activitiesByMonth = $allYearActivities->groupBy(fn ($activity) => $activity->tanggal->month);
+            ->toBase()
+            ->selectRaw('DATE(tanggal) as tanggal_day, status_validasi, COUNT(*) as total')
+            ->groupByRaw('DATE(tanggal), status_validasi')
+            ->get();
+
+        $monthlyBuckets = [];
+        for ($m = 1; $m <= 12; $m++) {
+            $monthlyBuckets[$m] = ['total' => 0, 'disetujui' => 0, 'menunggu' => 0, 'ditolak' => 0];
+        }
+        foreach ($yearAggRows as $row) {
+            $m = (int) substr((string) $row->tanggal_day, 5, 2);
+            if ($m < 1 || $m > 12) continue;
+            $cnt = (int) $row->total;
+            $monthlyBuckets[$m]['total'] += $cnt;
+            if (in_array($row->status_validasi, ['Disetujui', 'Diterima'], true)) {
+                $monthlyBuckets[$m]['disetujui'] += $cnt;
+            } elseif ($row->status_validasi === 'Menunggu') {
+                $monthlyBuckets[$m]['menunggu'] += $cnt;
+            } elseif ($row->status_validasi === 'Ditolak') {
+                $monthlyBuckets[$m]['ditolak'] += $cnt;
+            }
+        }
 
         // Data 12 bulan untuk perbandingan atau distribusi diagram batang
         $monthLabels = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
@@ -77,33 +97,35 @@ class DashboardController extends Controller
 
         $pjlpMonthlyStats = [];
         for ($m = 1; $m <= 12; $m++) {
-            $monthItems = $activitiesByMonth->get($m, collect());
-
+            $b = $monthlyBuckets[$m];
             $pjlpMonthlyStats[] = [
                 'bulan' => $m,
                 'label' => $monthLabels[$m - 1],
                 'nama' => $monthFullNames[$m - 1],
-                'total' => $monthItems->count(),
-                'disetujui' => $monthItems->whereIn('status_validasi', ['Disetujui', 'Diterima'])->count(),
-                'menunggu' => $monthItems->where('status_validasi', 'Menunggu')->count(),
-                'ditolak' => $monthItems->where('status_validasi', 'Ditolak')->count(),
+                'total' => $b['total'],
+                'disetujui' => $b['disetujui'],
+                'menunggu' => $b['menunggu'],
+                'ditolak' => $b['ditolak'],
             ];
         }
 
         // Filter aktivitas sesuai pilihan bulan
         if ($month && $month !== 'all') {
-            $filteredActivities = $activitiesByMonth->get((int) $month, collect());
-            $monthName = $monthFullNames[(int)$month - 1] ?? 'Bulan ' . $month;
+            $mInt = (int) $month;
+            $b = $monthlyBuckets[$mInt] ?? ['total' => 0, 'disetujui' => 0, 'menunggu' => 0, 'ditolak' => 0];
+            $totalActs = $b['total'];
+            $disetujuiActs = $b['disetujui'];
+            $menungguActs = $b['menunggu'];
+            $ditolakActs = $b['ditolak'];
+            $monthName = $monthFullNames[$mInt - 1] ?? 'Bulan ' . $month;
             $currentMonthLabel = "{$monthName} {$year}";
         } else {
-            $filteredActivities = $allYearActivities;
+            $totalActs = array_sum(array_column($monthlyBuckets, 'total'));
+            $disetujuiActs = array_sum(array_column($monthlyBuckets, 'disetujui'));
+            $menungguActs = array_sum(array_column($monthlyBuckets, 'menunggu'));
+            $ditolakActs = array_sum(array_column($monthlyBuckets, 'ditolak'));
             $currentMonthLabel = "Tahun {$year} (Semua Bulan)";
         }
-
-        $totalActs = $filteredActivities->count();
-        $disetujuiActs = $filteredActivities->whereIn('status_validasi', ['Disetujui', 'Diterima'])->count();
-        $menungguActs = $filteredActivities->where('status_validasi', 'Menunggu')->count();
-        $ditolakActs = $filteredActivities->where('status_validasi', 'Ditolak')->count();
 
         $activityStats = [
             'total' => $totalActs,
@@ -334,25 +356,45 @@ class DashboardController extends Controller
             $baseActivitiesQuery->where('kategori', $selectedCategory);
         }
 
-        // Statistik Bulanan (1..12) untuk Chart
-        $allYearActivities = (clone $baseActivitiesQuery)->get(['tanggal', 'status_validasi']);
-        $activitiesByMonth = $allYearActivities->groupBy(fn ($activity) => $activity->tanggal->month);
+        // Statistik Bulanan (1..12) untuk Chart (agregasi di SQL tanpa hydrasi ribuan model Eloquent)
+        $yearAggRows = (clone $baseActivitiesQuery)
+            ->toBase()
+            ->selectRaw('DATE(tanggal) as tanggal_day, status_validasi, COUNT(*) as total')
+            ->groupByRaw('DATE(tanggal), status_validasi')
+            ->get();
+
+        $monthlyBuckets = [];
+        for ($m = 1; $m <= 12; $m++) {
+            $monthlyBuckets[$m] = ['total' => 0, 'diterima' => 0, 'menunggu' => 0, 'ditolak' => 0];
+        }
+        foreach ($yearAggRows as $row) {
+            $m = (int) substr((string) $row->tanggal_day, 5, 2);
+            if ($m < 1 || $m > 12) continue;
+            $cnt = (int) $row->total;
+            $monthlyBuckets[$m]['total'] += $cnt;
+            if (in_array($row->status_validasi, ['Disetujui', 'Diterima'], true)) {
+                $monthlyBuckets[$m]['diterima'] += $cnt;
+            } elseif ($row->status_validasi === 'Menunggu') {
+                $monthlyBuckets[$m]['menunggu'] += $cnt;
+            } elseif ($row->status_validasi === 'Ditolak') {
+                $monthlyBuckets[$m]['ditolak'] += $cnt;
+            }
+        }
 
         $monthLabels = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
         $monthFullNames = ['Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni', 'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'];
 
         $monthlyStats = [];
         for ($m = 1; $m <= 12; $m++) {
-            $monthItems = $activitiesByMonth->get($m, collect());
-
+            $b = $monthlyBuckets[$m];
             $monthlyStats[] = [
                 'bulan' => $m,
                 'label' => $monthLabels[$m - 1],
                 'nama' => $monthFullNames[$m - 1],
-                'total' => $monthItems->count(),
-                'diterima' => $monthItems->whereIn('status_validasi', ['Disetujui', 'Diterima'])->count(),
-                'menunggu' => $monthItems->where('status_validasi', 'Menunggu')->count(),
-                'ditolak' => $monthItems->where('status_validasi', 'Ditolak')->count(),
+                'total' => $b['total'],
+                'diterima' => $b['diterima'],
+                'menunggu' => $b['menunggu'],
+                'ditolak' => $b['ditolak'],
             ];
         }
 
@@ -364,15 +406,18 @@ class DashboardController extends Controller
             : "Data pelaporan aktivitas tersinkronisasi dengan target KAK.";
 
         // KPI Keseluruhan (Tergantung filter bulan jika ada)
-        $kpiPool = $allYearActivities;
         if ($month && $month !== 'all') {
-            $kpiPool = $activitiesByMonth->get((int) $month, collect());
+            $b = $monthlyBuckets[(int) $month] ?? ['total' => 0, 'diterima' => 0, 'menunggu' => 0, 'ditolak' => 0];
+            $totalKpi = $b['total'];
+            $diterimaKpi = $b['diterima'];
+            $menungguKpi = $b['menunggu'];
+            $ditolakKpi = $b['ditolak'];
+        } else {
+            $totalKpi = array_sum(array_column($monthlyBuckets, 'total'));
+            $diterimaKpi = array_sum(array_column($monthlyBuckets, 'diterima'));
+            $menungguKpi = array_sum(array_column($monthlyBuckets, 'menunggu'));
+            $ditolakKpi = array_sum(array_column($monthlyBuckets, 'ditolak'));
         }
-
-        $totalKpi = $kpiPool->count();
-        $diterimaKpi = $kpiPool->whereIn('status_validasi', ['Disetujui', 'Diterima'])->count();
-        $menungguKpi = $kpiPool->where('status_validasi', 'Menunggu')->count();
-        $ditolakKpi = $kpiPool->where('status_validasi', 'Ditolak')->count();
 
         $kpiStats = [
             'total' => $totalKpi,
@@ -388,39 +433,52 @@ class DashboardController extends Controller
         ];
 
         // 2b. Detail Status Aktivitas per Seksi (Khusus untuk Kasudin sebagai pimpinan pemantau seluruh seksi)
+        $periodStart = ($month && $month !== 'all')
+            ? Carbon::create($year, (int) $month, 1)->startOfMonth()->toDateString()
+            : "{$year}-01-01";
+        $periodEnd = ($month && $month !== 'all')
+            ? Carbon::create($year, (int) $month, 1)->endOfMonth()->toDateString()
+            : "{$year}-12-31";
+
         $seksiActivityStats = [];
         if ($isKasudin) {
-            $seksiActsQuery = Activity::join('users', 'aktivitas.user_id', '=', 'users.id')
-                ->whereBetween('aktivitas.tanggal', ["{$year}-01-01", "{$year}-12-31"]);
+            $seksiAggRows = Activity::join('users', 'aktivitas.user_id', '=', 'users.id')
+                ->whereBetween('aktivitas.tanggal', [$periodStart, $periodEnd])
+                ->toBase()
+                ->selectRaw('users.seksi, aktivitas.status_validasi, COUNT(*) as total')
+                ->groupBy('users.seksi', 'aktivitas.status_validasi')
+                ->get();
 
-            if ($month && $month !== 'all') {
-                $mFormatted = sprintf('%02d', (int)$month);
-                $seksiActsQuery->whereMonth('aktivitas.tanggal', (int) $mFormatted);
-            }
-
-            $allPeriodActivities = $seksiActsQuery->select([
-                'aktivitas.status_validasi',
-                'users.seksi',
-            ])->get();
-
-            $seksiActivityStats = $allSeksi->map(function ($s) use ($allPeriodActivities, $todayPjlpPool) {
+            $seksiActivityStats = $allSeksi->map(function ($s) use ($seksiAggRows, $todayPjlpPool) {
                 $rawSeksi = $s->nama;
                 $cleanSeksi = trim(preg_replace('/^(seksi|subbagian)\s+/i', '', $rawSeksi));
                 $normSeksi = User::normalizeSeksi($rawSeksi);
 
-                $matchedActs = $allPeriodActivities->filter(function ($item) use ($rawSeksi, $cleanSeksi, $normSeksi) {
+                $total = 0;
+                $menunggu = 0;
+                $disetujui = 0;
+                $ditolak = 0;
+
+                foreach ($seksiAggRows as $item) {
                     $userS = $item->seksi ?? '';
-                    return $userS === $rawSeksi
+                    $isMatch = $userS === $rawSeksi
                         || $userS === $cleanSeksi
                         || $userS === 'Seksi ' . $cleanSeksi
                         || $userS === $normSeksi
                         || (stripos($userS, $cleanSeksi) !== false);
-                });
 
-                $total = $matchedActs->count();
-                $menunggu = $matchedActs->where('status_validasi', 'Menunggu')->count();
-                $disetujui = $matchedActs->whereIn('status_validasi', ['Disetujui', 'Diterima'])->count();
-                $ditolak = $matchedActs->where('status_validasi', 'Ditolak')->count();
+                    if (! $isMatch) continue;
+
+                    $cnt = (int) $item->total;
+                    $total += $cnt;
+                    if ($item->status_validasi === 'Menunggu') {
+                        $menunggu += $cnt;
+                    } elseif (in_array($item->status_validasi, ['Disetujui', 'Diterima'], true)) {
+                        $disetujui += $cnt;
+                    } elseif ($item->status_validasi === 'Ditolak') {
+                        $ditolak += $cnt;
+                    }
+                }
 
                 $pjlpCount = $todayPjlpPool->filter(function ($pjlp) use ($rawSeksi, $cleanSeksi, $normSeksi) {
                     $seksi = $pjlp->seksi ?? '';
@@ -450,12 +508,7 @@ class DashboardController extends Controller
         // 3. Work Queue Tabel Aktivitas
         $tableQuery = Activity::with(['user:id,nama_lengkap,seksi,posisi_pekerjaan,pin'])
             ->whereIn('user_id', $pjlpUserIds)
-            ->whereBetween('tanggal', ["{$year}-01-01", "{$year}-12-31"]);
-
-        if ($month && $month !== 'all') {
-            $mFormatted = sprintf('%02d', (int)$month);
-            $tableQuery->whereMonth('tanggal', (int) $mFormatted);
-        }
+            ->whereBetween('tanggal', [$periodStart, $periodEnd]);
         if ($status && $status !== 'all') {
             $tableQuery->whereIn('status_validasi', in_array($status, ['Diterima', 'Disetujui'], true) ? ['Diterima', 'Disetujui'] : [$status]);
         }
@@ -523,34 +576,41 @@ class DashboardController extends Controller
             ->sort()
             ->values();
 
-        // Data Analitik Dashboard (Sesuai Layout Visual: Distribusi Kategori, Tren Tahunan, Status Validasi, Top 5 Kategori, Top 5 Seksi)
+        // Data Analitik Dashboard (agregasi SQL GROUP BY agar tidak memuat ribuan model Eloquent ke PHP)
         $trendQuery = Activity::join('users', 'aktivitas.user_id', '=', 'users.id')
             ->whereIn('aktivitas.user_id', $pjlpUserIds)
-            ->whereBetween('aktivitas.tanggal', ["{$year}-01-01", "{$year}-12-31"]);
-
-        if ($month && $month !== 'all') {
-            $mFormatted = sprintf('%02d', (int) $month);
-            $trendQuery->whereMonth('aktivitas.tanggal', (int) $mFormatted);
-        }
+            ->whereBetween('aktivitas.tanggal', [$periodStart, $periodEnd]);
 
         if ($selectedUserId) {
             $trendQuery->where('aktivitas.user_id', $selectedUserId);
         }
 
-        $allTrendActivities = $trendQuery->select([
-            'aktivitas.kategori',
-            'aktivitas.status_validasi',
-            'users.seksi',
-        ])->get();
+        $trendAggRows = $trendQuery->toBase()
+            ->selectRaw('users.seksi, aktivitas.kategori, aktivitas.status_validasi, COUNT(*) as total')
+            ->groupBy('users.seksi', 'aktivitas.kategori', 'aktivitas.status_validasi')
+            ->get();
 
-        $totalTrendActivities = $allTrendActivities->count();
-
-        // 1. Distribusi Aktivitas per Kategori (Card 1) & Top 5 Kategori (Card 4)
+        $totalTrendActivities = 0;
         $catCounts = [];
-        foreach ($allTrendActivities as $act) {
+        $vDisetujui = 0;
+        $vDitolak = 0;
+        $vMenunggu = 0;
+
+        foreach ($trendAggRows as $act) {
+            $cnt = (int) $act->total;
+            $totalTrendActivities += $cnt;
+
             $k = trim($act->kategori ?? '');
             if ($k === '') $k = 'Tanpa Kategori';
-            $catCounts[$k] = ($catCounts[$k] ?? 0) + 1;
+            $catCounts[$k] = ($catCounts[$k] ?? 0) + $cnt;
+
+            if (in_array($act->status_validasi, ['Disetujui', 'Diterima'], true)) {
+                $vDisetujui += $cnt;
+            } elseif ($act->status_validasi === 'Ditolak') {
+                $vDitolak += $cnt;
+            } elseif ($act->status_validasi === 'Menunggu') {
+                $vMenunggu += $cnt;
+            }
         }
         arsort($catCounts);
 
@@ -573,9 +633,6 @@ class DashboardController extends Controller
         }
 
         // 2. Status Validasi (Card 3)
-        $vDisetujui = $allTrendActivities->whereIn('status_validasi', ['Disetujui', 'Diterima'])->count();
-        $vDitolak = $allTrendActivities->where('status_validasi', 'Ditolak')->count();
-        $vMenunggu = $allTrendActivities->where('status_validasi', 'Menunggu')->count();
         $vLainnya = max(0, $totalTrendActivities - ($vDisetujui + $vDitolak + $vMenunggu));
 
         $validationStats = [
@@ -600,15 +657,18 @@ class DashboardController extends Controller
             $cleanS = trim(preg_replace('/^(seksi|subbagian)\s+/i', '', $sName));
             $normS = User::normalizeSeksi($sName);
 
-            $matched = $allTrendActivities->filter(function ($item) use ($sName, $cleanS, $normS) {
+            $sumS = 0;
+            foreach ($trendAggRows as $item) {
                 $uS = $item->seksi ?? '';
-                return $uS === $sName
+                if ($uS === $sName
                     || $uS === $cleanS
                     || $uS === 'Seksi ' . $cleanS
                     || $uS === $normS
-                    || (stripos($uS, $cleanS) !== false);
-            });
-            $seksiCounts[$sName] = $matched->count();
+                    || (stripos($uS, $cleanS) !== false)) {
+                    $sumS += (int) $item->total;
+                }
+            }
+            $seksiCounts[$sName] = $sumS;
         }
         arsort($seksiCounts);
 
@@ -625,27 +685,29 @@ class DashboardController extends Controller
         }
 
         // Tren Kategori per Seksi (ASTIK, KIP, ID)
-        $seksiCategoryTrends = $allSeksi->map(function ($s) use ($allTrendActivities, $user) {
+        $seksiCategoryTrends = $allSeksi->map(function ($s) use ($trendAggRows, $user) {
             $rawSeksi = $s->nama;
             $cleanSeksi = trim(preg_replace('/^(seksi|subbagian)\s+/i', '', $rawSeksi));
             $normSeksi = User::normalizeSeksi($rawSeksi);
 
-            $seksiActs = $allTrendActivities->filter(function ($item) use ($rawSeksi, $cleanSeksi, $normSeksi) {
-                $userS = $item->seksi ?? '';
-                return $userS === $rawSeksi
+            $totalSeksi = 0;
+            $catCounts = [];
+            foreach ($trendAggRows as $act) {
+                $userS = $act->seksi ?? '';
+                $isMatch = $userS === $rawSeksi
                     || $userS === $cleanSeksi
                     || $userS === 'Seksi ' . $cleanSeksi
                     || $userS === $normSeksi
                     || (stripos($userS, $cleanSeksi) !== false);
-            });
 
-            $totalSeksi = $seksiActs->count();
+                if (! $isMatch) continue;
 
-            $catCounts = [];
-            foreach ($seksiActs as $act) {
+                $cnt = (int) $act->total;
+                $totalSeksi += $cnt;
+
                 $k = trim($act->kategori ?? '');
                 if ($k === '') continue;
-                $catCounts[$k] = ($catCounts[$k] ?? 0) + 1;
+                $catCounts[$k] = ($catCounts[$k] ?? 0) + $cnt;
             }
 
             arsort($catCounts);
