@@ -61,6 +61,15 @@ class User extends Authenticatable
     ];
 
     /**
+     * The accessors to append to the model's array form.
+     *
+     * @var list<string>
+     */
+    protected $appends = [
+        'foto_url',
+    ];
+
+    /**
      * Get the attributes that should be cast.
      *
      * @return array<string, string>
@@ -110,6 +119,28 @@ class User extends Authenticatable
         }
 
         return $this->temporary_expires_at && now()->greaterThanOrEqualTo($this->temporary_expires_at);
+    }
+
+    /**
+     * Get the photo URL with fallback for default avatar.
+     */
+    public function getFotoUrlAttribute(): string
+    {
+        if ($this->foto && file_exists(public_path('upload/foto/' . $this->foto))) {
+            return asset('upload/foto/' . $this->foto);
+        }
+
+        if ($this->isSuperadmin()) {
+            return asset('upload/foto/default_superadmin.jpg');
+        }
+        if ($this->isKasudin()) {
+            return asset('upload/foto/default_kasudin.jpg');
+        }
+        if ($this->isKasi()) {
+            return asset('upload/foto/default_admin.jpg');
+        }
+
+        return asset('upload/foto/default.png');
     }
 
     // Scopes

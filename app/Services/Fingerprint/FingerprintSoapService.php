@@ -10,6 +10,7 @@ class FingerprintSoapService
     protected string $ip;
     protected int $port;
     protected int $key;
+    protected ?string $lastError = null;
 
     public function __construct()
     {
@@ -33,57 +34,136 @@ class FingerprintSoapService
         return $this->key;
     }
 
+    public function getLastError(): ?string
+    {
+        return $this->lastError;
+    }
+
     /**
-     * Uji koneksi ke mesin fingerprint.
+     * Normalisasi format IP dan port dari input pengguna / konfigurasi.
+     * Membersihkan schema http/https, trailing slash, dan ekstraksi port jika ada.
+     *
+     * @return array{0: string, 1: int} [targetIp, targetPort]
+     */
+    public function resolveTargetEndpoint(?string $ip = null): array
+    {
+        $raw = trim((string) ($ip ?: $this->ip));
+        if ($raw === '') {
+            $raw = '10.130.56.7';
+        }
+
+        // Hilangkan skema http:// atau https:// jika dimasukkan pengguna
+        $raw = preg_replace('#^https?://#i', '', $raw);
+        $raw = trim(rtrim($raw, '/'));
+        $port = $this->port;
+
+        // Ekstraksi port jika ditulis dalam format 10.130.56.7:80
+        if (str_contains($raw, ':')) {
+            $parts = explode(':', $raw, 2);
+            $raw = trim($parts[0]);
+            $portCandidate = isset($parts[1]) ? trim(rtrim($parts[1], '/')) : '';
+            if ($portCandidate !== '' && is_numeric($portCandidate)) {
+                $port = (int) $portCandidate;
+            }
+        }
+
+        return [$raw, $port];
+    }
+
+    /**
+     * Uji koneksi ke mesin fingerprint secara mendalam (SOAP GetDate & Port Socket).
      */
     public function testConnection(?string $ip = null): array
     {
-        $targetIp = $ip ?: $this->ip;
+        $this->lastError = null;
+        [$targetIp, $targetPort] = $this->resolveTargetEndpoint($ip);
 
-        if (empty($targetIp)) {
+        if (empty($targetIp) || !filter_var($targetIp, FILTER_VALIDATE_IP) || $targetIp === '169.254.169.254') {
+            $this->lastError = "Alamat IP mesin fingerprint ({$targetIp}) tidak valid atau dilarang.";
             return [
                 'success' => false,
-                'message' => 'IP Mesin fingerprint belum dikonfigurasi di .env',
+                'message' => $this->lastError,
             ];
         }
 
-        if (!filter_var($targetIp, FILTER_VALIDATE_IP) || $targetIp === '169.254.169.254') {
-            return [
-                'success' => false,
-                'message' => 'Alamat IP mesin fingerprint tidak valid atau dilarang.',
-            ];
-        }
-
-        $connect = @fsockopen($targetIp, $this->port, $errno, $errstr, 3);
+        // 1. Uji koneksi socket TCP ke target port (default 80)
+        $connect = @fsockopen($targetIp, $targetPort, $errno, $errstr, 3);
         if (!$connect) {
+            // Jika port 80 gagal, coba cek port 4370 (protokol ZK binary bawaan)
+            if ($targetPort === 80) {
+                $connect4370 = @fsockopen($targetIp, 4370, $errno4370, $errstr4370, 2);
+                if ($connect4370) {
+                    fclose($connect4370);
+                    return [
+                        'success' => true,
+                        'message' => "Mesin fingerprint terdeteksi aktif pada port 4370 (ZK Protocol) di IP {$targetIp}.",
+                        'ip' => $targetIp,
+                        'port' => 4370,
+                    ];
+                }
+            }
+
             $errorMsg = trim($errstr . ($errno ? " ({$errno})" : ''));
+            $this->lastError = "Gagal terhubung ke mesin absensi {$targetIp}:{$targetPort}. " . ($errorMsg ?: 'Koneksi timeout. Pastikan mesin menyala dan berada dalam satu jaringan LAN.');
             return [
                 'success' => false,
-                'message' => "Gagal terhubung ke mesin absensi {$targetIp}:{$this->port}. " . ($errorMsg ?: 'Koneksi timeout.'),
+                'message' => $this->lastError,
             ];
         }
 
-        // Kirim request tes GetDate ke mesin
-        $testRequest = "<GetDate><ArgComKey xsi:type=\"xsd:integer\">{$this->key}</ArgComKey></GetDate>";
-        $newLine = "\r\n";
-        fputs($connect, "POST /iWsService HTTP/1.0" . $newLine);
-        fputs($connect, "Content-Type: text/xml" . $newLine);
-        fputs($connect, "Content-Length: " . strlen($testRequest) . $newLine . $newLine);
-        fputs($connect, $testRequest . $newLine);
+        stream_set_timeout($connect, 3);
 
-        $response = '';
-        while (!feof($connect)) {
-            $chunk = fgets($connect, 1024);
-            if ($chunk === false) {
+        // 2. Kirim request tes SOAP GetDate ke mesin dengan deteksi comm key otomatis (prioritas: key config, 101, 0, 1)
+        $candidateKeys = array_values(array_unique([$this->key, 101, 0, 1]));
+        $detectedKey = $this->key;
+        $machineTime = null;
+        $isSoapSuccess = false;
+
+        foreach ($candidateKeys as $testKey) {
+            $testRequest = "<GetDate><ArgComKey xsi:type=\"xsd:integer\">{$testKey}</ArgComKey></GetDate>";
+            $newLine = "\r\n";
+            fputs($connect, "POST /iWsService HTTP/1.0" . $newLine);
+            fputs($connect, "Content-Type: text/xml" . $newLine);
+            fputs($connect, "Content-Length: " . strlen($testRequest) . $newLine . $newLine);
+            fputs($connect, $testRequest . $newLine);
+
+            $response = '';
+            while (!feof($connect)) {
+                $chunk = fread($connect, 4096);
+                if ($chunk === false || $chunk === '') {
+                    break;
+                }
+                $response .= $chunk;
+                if (str_contains($chunk, '</GetDateResponse>')) {
+                    break;
+                }
+            }
+
+            if (str_contains($response, '<GetDateResponse>')) {
+                $isSoapSuccess = true;
+                $detectedKey = $testKey;
+                preg_match('/<Date>(.*?)<\/Date>/', $response, $dMatch);
+                preg_match('/<Time>(.*?)<\/Time>/', $response, $tMatch);
+                if (!empty($dMatch[1]) && !empty($tMatch[1])) {
+                    $machineTime = trim($dMatch[1]) . ' ' . trim($tMatch[1]);
+                }
                 break;
             }
-            $response .= $chunk;
         }
         fclose($connect);
 
+        $msg = "Koneksi ke mesin fingerprint ({$targetIp}:{$targetPort}) BERHASIL!";
+        if ($machineTime) {
+            $msg .= " (Waktu Mesin: {$machineTime}, Comm Key: {$detectedKey})";
+        }
+
         return [
             'success' => true,
-            'message' => "Koneksi ke mesin fingerprint ({$targetIp}:{$this->port}) berhasil!",
+            'message' => $msg,
+            'machine_time' => $machineTime,
+            'ip' => $targetIp,
+            'port' => $targetPort,
+            'key' => $detectedKey,
         ];
     }
 
@@ -93,46 +173,69 @@ class FingerprintSoapService
      */
     public function fetchAttendanceLogs(?string $ip = null): array
     {
-        $targetIp = $ip ?: $this->ip;
+        $this->lastError = null;
+        [$targetIp, $targetPort] = $this->resolveTargetEndpoint($ip);
 
         if (empty($targetIp) || !filter_var($targetIp, FILTER_VALIDATE_IP) || $targetIp === '169.254.169.254') {
-            Log::warning("Fingerprint fetchAttendanceLogs rejected invalid target IP: {$targetIp}");
+            $this->lastError = "Fingerprint fetchAttendanceLogs rejected invalid target IP: {$targetIp}";
+            Log::warning($this->lastError);
             return [];
         }
 
-        // Format SOAP resmi ZKTeco/Solution untuk mengambil seluruh riwayat log
-        $soapRequest = "<GetAttLog><ArgComKey xsi:type=\"xsd:integer\">{$this->key}</ArgComKey><Arg><PIN xsi:type=\"xsd:integer\">All</PIN></Arg></GetAttLog>";
+        // Cegah memory exhaustion dan execution timeout saat membaca log mesin yang besar
+        @ini_set('memory_limit', '512M');
+        @set_time_limit(180);
 
-        // 1. Coba koneksi via socket HTTP 1.0 (Metode SOAP ZKTeco/Solution utama dari epjlp-main)
-        $buffer = $this->sendRawSocketRequest($targetIp, $soapRequest, 10);
+        // Kunci komunikasi: coba key aktif, lalu fallback ke 101, 0, 1
+        $keysToTry = array_values(array_unique([$this->key, 101, 0, 1]));
 
-        // 2. Fallback via cURL jika soket bermasalah
-        if (empty($buffer)) {
-            $buffer = $this->sendHttpRequest($targetIp, $soapRequest, 10);
+        foreach ($keysToTry as $commKey) {
+            // Format SOAP resmi ZKTeco/Solution untuk mengambil seluruh riwayat log
+            $soapRequest = "<GetAttLog><ArgComKey xsi:type=\"xsd:integer\">{$commKey}</ArgComKey><Arg><PIN xsi:type=\"xsd:integer\">All</PIN></Arg></GetAttLog>";
+
+            // 1. Coba koneksi via socket HTTP 1.0 (Metode SOAP ZKTeco/Solution utama dari epjlp-main)
+            $buffer = $this->sendRawSocketRequest($targetIp, $targetPort, $soapRequest, 12);
+
+            // 2. Fallback via cURL jika soket bermasalah
+            if (empty($buffer)) {
+                $buffer = $this->sendHttpRequest($targetIp, $targetPort, $soapRequest, 15);
+            }
+
+            if (!empty($buffer)) {
+                $rows = $this->parseAttendanceRows($buffer);
+                if (!empty($rows)) {
+                    Log::info("Fingerprint fetchAttendanceLogs succeeded: retrieved " . count($rows) . " raw logs with comm key {$commKey} from {$targetIp}:{$targetPort}");
+                    return $rows;
+                }
+            }
         }
-
-        $rows = !empty($buffer) ? $this->parseAttendanceRows($buffer) : [];
 
         // 3. Fallback ke endpoint Solution HTTP (/cdata & /attlog) persis seperti SolutionFingerprint di epjlp-main
-        if (empty($rows)) {
-            $rows = $this->fetchSolutionHttpLogs($targetIp);
+        $rows = $this->fetchSolutionHttpLogs($targetIp, $targetPort);
+        if (!empty($rows)) {
+            Log::info("Fingerprint fetchAttendanceLogs succeeded via Solution HTTP fallback: retrieved " . count($rows) . " raw logs from {$targetIp}:{$targetPort}");
+            return $rows;
         }
 
-        return $rows;
+        if (!$this->lastError) {
+            $this->lastError = "Mesin absensi ({$targetIp}:{$targetPort}) tidak mengembalikan rekaman data log atau koneksi ditolak.";
+        }
+
+        return [];
     }
 
     /**
      * Fallback tarik log dari endpoint HTTP Solution (/cdata dan /attlog)
      * diadopsi langsung dari SolutionFingerprint::getAttendanceData() di epjlp-main.
      */
-    public function fetchSolutionHttpLogs(string $targetIp): array
+    public function fetchSolutionHttpLogs(string $targetIp, int $targetPort = 80): array
     {
         $endpoints = ['/cdata', '/attlog'];
         foreach ($endpoints as $endpoint) {
-            $url = "http://{$targetIp}:{$this->port}{$endpoint}";
+            $url = "http://{$targetIp}:{$targetPort}{$endpoint}";
             $ch = curl_init($url);
             curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
-            curl_setopt($ch, CURLOPT_TIMEOUT, 10);
+            curl_setopt($ch, CURLOPT_TIMEOUT, 6);
             curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, 3);
             $response = curl_exec($ch);
             curl_close($ch);
@@ -193,13 +296,14 @@ class FingerprintSoapService
     }
 
     /**
-     * Kirim permintaan langsung melalui raw socket HTTP 1.0.
+     * Kirim permintaan langsung melalui raw socket HTTP 1.0 dengan optimasi pembacaan cepat.
      */
-    protected function sendRawSocketRequest(string $targetIp, string $payload, int $timeout = 10): ?string
+    protected function sendRawSocketRequest(string $targetIp, int $targetPort, string $payload, int $timeout = 12): ?string
     {
-        $connect = @fsockopen($targetIp, $this->port, $errno, $errstr, $timeout);
+        $connect = @fsockopen($targetIp, $targetPort, $errno, $errstr, 4);
         if (!$connect) {
-            Log::warning("fsockopen failed to {$targetIp}:{$this->port} - {$errstr} ({$errno})");
+            $this->lastError = "Gagal membuka socket ke {$targetIp}:{$targetPort} - {$errstr} ({$errno})";
+            Log::warning($this->lastError);
             return null;
         }
 
@@ -213,30 +317,41 @@ class FingerprintSoapService
 
         $buffer = '';
         while (!feof($connect)) {
-            $chunk = fgets($connect, 2048);
-            if ($chunk === false) {
-                break;
+            $chunk = fread($connect, 16384);
+            if ($chunk === false || $chunk === '') {
+                $meta = stream_get_meta_data($connect);
+                if ($meta['timed_out']) {
+                    Log::warning("Socket timeout saat membaca log absensi dari {$targetIp}:{$targetPort}");
+                    break;
+                }
+                if (feof($connect)) {
+                    break;
+                }
             }
             $buffer .= $chunk;
+            // Deteksi penutup respon SOAP resmi ZKTeco untuk langsung keluar tanpa menunggu timeout
+            if (str_contains($chunk, '</GetAttLogResponse>') || str_contains($buffer, '</GetAttLogResponse>')) {
+                break;
+            }
         }
         fclose($connect);
 
-        return $buffer;
+        return $buffer !== '' ? $buffer : null;
     }
 
     /**
      * Fallback pengiriman melalui cURL HTTP POST.
      */
-    protected function sendHttpRequest(string $targetIp, string $xmlPayload, int $timeout = 10): ?string
+    protected function sendHttpRequest(string $targetIp, int $targetPort, string $xmlPayload, int $timeout = 15): ?string
     {
-        $url = "http://{$targetIp}:{$this->port}/iWsService";
+        $url = "http://{$targetIp}:{$targetPort}/iWsService";
 
         $ch = curl_init($url);
         curl_setopt($ch, CURLOPT_POST, true);
         curl_setopt($ch, CURLOPT_POSTFIELDS, $xmlPayload);
         curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
         curl_setopt($ch, CURLOPT_TIMEOUT, $timeout);
-        curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, 5);
+        curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, 4);
         curl_setopt($ch, CURLOPT_HTTPHEADER, [
             'Content-Type: text/xml; charset=utf-8',
             'Content-Length: ' . strlen($xmlPayload),
@@ -247,7 +362,8 @@ class FingerprintSoapService
         curl_close($ch);
 
         if ($error) {
-            Log::error("cURL error ({$targetIp}): {$error}");
+            $this->lastError = "cURL error ({$targetIp}:{$targetPort}): {$error}";
+            Log::error($this->lastError);
             return null;
         }
 

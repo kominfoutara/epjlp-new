@@ -17,11 +17,22 @@ import {
     Wifi,
     RefreshCw,
     Radio,
-    X
+    X,
+    Timer,
+    Scale,
+    Target,
+    Info,
+    Users,
+    BriefcaseBusiness,
+    Stethoscope,
+    UserX
 } from 'lucide-vue-next';
 
 const props = defineProps({
     recap: Array,
+    calculations: Object,
+    people: Array,
+    holidayCalendar: Object,
     filters: Object,
     seksiList: Array,
     isPjlp: Boolean,
@@ -30,6 +41,15 @@ const props = defineProps({
 
 const filterPeriode = ref(props.filters.periode || new Date().toISOString().slice(0, 7));
 const filterSeksi = ref(props.filters.seksi || '');
+const filterUser = ref(props.filters.user_id || '');
+const pullingHolidays = ref(false);
+const pullHolidays = () => {
+    pullingHolidays.value = true;
+    router.post(route('attendance.recap.holidays.pull'), { year: Number(recapYear.value) }, {
+        preserveScroll: true,
+        onFinish: () => { pullingHolidays.value = false; },
+    });
+};
 
 // Sync & Connection Test State
 const isSyncing = ref(false);
@@ -54,6 +74,13 @@ const parsePeriodeYear = () => {
 
 const syncMonth = ref(parsePeriodeMonth());
 const syncYear = ref(parsePeriodeYear());
+const recapMonth = ref(parsePeriodeMonth());
+const recapYear = ref(parsePeriodeYear());
+
+const updateRecapPeriod = () => {
+    filterPeriode.value = `${recapYear.value}-${recapMonth.value}`;
+    applyFilter();
+};
 const availableYears = ref([2024, 2025, 2026, 2027]);
 
 const monthList = [
@@ -97,7 +124,7 @@ const openSyncModal = () => {
 
 const triggerSync = () => {
     isSyncing.value = true;
-    router.post(route('attendance.sync'), {
+    router.post(route('attendance.sync', undefined, false), {
         ip: machineIp.value || undefined,
         bulan: syncMonth.value,
         tahun: syncYear.value,
@@ -119,20 +146,15 @@ const testConnection = async () => {
     isTesting.value = true;
     connectionStatus.value = null;
     try {
-        const response = await fetch(route('attendance.test-connection'), {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-                'X-CSRF-TOKEN': document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') || '',
-            },
-            body: JSON.stringify({ ip: machineIp.value || undefined }),
+        const response = await axios.post('/absensi/test-connection', {
+            ip: machineIp.value || undefined,
         });
-        const data = await response.json();
-        connectionStatus.value = data;
+        connectionStatus.value = response.data;
     } catch (e) {
+        const errMsg = e.response?.data?.message || e.message || 'Terjadi kesalahan jaringan saat menguji koneksi.';
         connectionStatus.value = {
             success: false,
-            message: 'Terjadi kesalahan jaringan saat menguji koneksi.',
+            message: errMsg,
         };
     } finally {
         isTesting.value = false;
@@ -143,6 +165,7 @@ const applyFilter = () => {
     router.get(route('attendance.recap'), {
         periode: filterPeriode.value,
         seksi: filterSeksi.value || undefined,
+        user_id: filterUser.value || undefined,
     }, { preserveState: true, replace: true });
 };
 
@@ -154,6 +177,7 @@ const exportRecapExcel = () => {
     const params = new URLSearchParams({
         periode: filterPeriode.value,
         seksi: filterSeksi.value || '',
+        user_id: filterUser.value || '',
     });
     window.location.href = `${route('attendance.rekap.export.excel')}?${params.toString()}`;
 };
@@ -162,6 +186,7 @@ const exportRecapPdf = () => {
     const params = new URLSearchParams({
         periode: filterPeriode.value,
         seksi: filterSeksi.value || '',
+        user_id: filterUser.value || '',
     });
     window.open(`${route('attendance.rekap.export.pdf')}?${params.toString()}`, '_blank');
 };
@@ -193,6 +218,47 @@ const totalHadirWfo = computed(() => props.recap?.reduce((acc, curr) => acc + (N
 const totalDinasLuar = computed(() => props.recap?.reduce((acc, curr) => acc + (Number(curr.total_dl) || 0), 0) || 0);
 const totalIzinCuti = computed(() => props.recap?.reduce((acc, curr) => acc + (Number(curr.total_cuti) || 0) + (Number(curr.total_izin) || 0) + (Number(curr.total_sakit) || 0), 0) || 0);
 const totalAlpa = computed(() => props.recap?.reduce((acc, curr) => acc + (Number(curr.total_alpa) || 0), 0) || 0);
+const selectedCalculation = computed(() => props.calculations?.[filterUser.value || (props.isPjlp ? props.recap?.[0]?.user_id : '')] || null);
+const selectedPerson = computed(() => props.recap?.find((person) => String(person.user_id) === String(filterUser.value || (props.isPjlp ? props.recap?.[0]?.user_id : ''))) || null);
+const totalDeduction = computed(() => Object.values(props.calculations || {}).reduce((sum, item) => sum + item.totals.total_deduction, 0));
+const formatSeconds = (seconds) => {
+    const value = Number(seconds) || 0;
+    return `${String(Math.floor(value / 3600)).padStart(2, '0')}:${String(Math.floor(value % 3600 / 60)).padStart(2, '0')}:${String(value % 60).padStart(2, '0')}`;
+};
+const formatMinutes = (seconds) => (Math.max(0, Number(seconds) || 0) / 60).toLocaleString('id-ID', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const compensationView = computed(() => {
+    const totals = selectedCalculation.value?.totals;
+    if (!totals) return null;
+    const overtime = Math.max(0, Number(totals.compensation) || 0);
+    const late = Math.max(0, Number(totals.late) || 0);
+    const used = Math.max(0, Number(totals.compensation_used) || 0);
+    const uncovered = Math.max(0, late - used);
+    const scale = Math.max(overtime, late, 1);
+    return {
+        overtime, late, used, uncovered,
+        balance: Math.max(0, Number(totals.compensation_balance) || 0),
+        difference: overtime - late,
+        overtimeWidth: `${Math.round(overtime / scale * 100)}%`,
+        lateWidth: `${Math.round(late / scale * 100)}%`,
+        coverage: late > 0 ? Math.min(100, Math.round(used / late * 100)) : 100,
+    };
+});
+
+const recapReloadPending = ref(false);
+const recapRefreshError = ref('');
+
+const refreshRecap = () => {
+    if (showSyncModal.value || isSyncing.value || isTesting.value || recapReloadPending.value) return;
+    recapReloadPending.value = true;
+    recapRefreshError.value = '';
+    router.reload({
+        only: ['recap', 'calculations'],
+        preserveScroll: true,
+        preserveState: true,
+        onError: () => { recapRefreshError.value = 'Gagal memperbarui rekap. Coba lagi.'; },
+        onFinish: () => { recapReloadPending.value = false; },
+    });
+};
 </script>
 
 <template>
@@ -218,6 +284,7 @@ const totalAlpa = computed(() => props.recap?.reduce((acc, curr) => acc + (Numbe
                 </div>
 
                 <div class="flex flex-wrap items-center gap-2.5">
+                    <span v-if="recapRefreshError" class="self-center text-xs text-rose-700" role="alert">{{ recapRefreshError }}</span>
                     <button
                         type="button"
                         @click="exportRecapExcel"
@@ -269,7 +336,7 @@ const totalAlpa = computed(() => props.recap?.reduce((acc, curr) => acc + (Numbe
             </div>
         </template>
 
-        <div class="max-w-7xl mx-auto space-y-6 print:max-w-none print:w-full print:m-0 print:p-0 print:space-y-4">
+        <div class="mx-auto max-w-[1500px] space-y-4 print:m-0 print:w-full print:max-w-none print:space-y-4 print:p-0">
             <!-- ============================================================ -->
             <!-- KOP SURAT RESMI PEMPROV DKI (HANYA MUNCUL SAAT DICETAK)       -->
             <!-- ============================================================ -->
@@ -308,36 +375,12 @@ const totalAlpa = computed(() => props.recap?.reduce((acc, curr) => acc + (Numbe
             <!-- ============================================================ -->
             <!-- RINGKASAN METRIK (PRINT HIDDEN)                              -->
             <!-- ============================================================ -->
-            <div class="print:hidden grid grid-cols-2 sm:grid-cols-5 gap-3.5">
-                <div class="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 shadow-xs">
-                    <div class="text-[10px] font-bold text-slate-500 uppercase tracking-wider">Total Pegawai</div>
-                    <div class="text-2xl font-black text-slate-800 dark:text-slate-100 mt-1">{{ totalEmployees }}</div>
-                    <div class="text-[10px] text-slate-400 mt-0.5">Pegawai PJLP</div>
-                </div>
-
-                <div class="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 shadow-xs">
-                    <div class="text-[10px] font-bold text-emerald-600 dark:text-emerald-400 uppercase tracking-wider">Total Hadir (WFO)</div>
-                    <div class="text-2xl font-black text-emerald-600 dark:text-emerald-400 mt-1">{{ totalHadirWfo }}</div>
-                    <div class="text-[10px] text-slate-400 mt-0.5">Hari Kehadiran Fisik</div>
-                </div>
-
-                <div class="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 shadow-xs">
-                    <div class="text-[10px] font-bold text-blue-600 dark:text-blue-400 uppercase tracking-wider">Dinas Luar (DL)</div>
-                    <div class="text-2xl font-black text-blue-600 dark:text-blue-400 mt-1">{{ totalDinasLuar }}</div>
-                    <div class="text-[10px] text-slate-400 mt-0.5">Penugasan Lapangan</div>
-                </div>
-
-                <div class="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 shadow-xs">
-                    <div class="text-[10px] font-bold text-amber-600 dark:text-amber-400 uppercase tracking-wider">Izin / Cuti / Sakit</div>
-                    <div class="text-2xl font-black text-amber-600 dark:text-amber-400 mt-1">{{ totalIzinCuti }}</div>
-                    <div class="text-[10px] text-slate-400 mt-0.5">Keterangan Resmi</div>
-                </div>
-
-                <div class="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 shadow-xs">
-                    <div class="text-[10px] font-bold text-rose-600 dark:text-rose-400 uppercase tracking-wider">Tanpa Keterangan (Alpa)</div>
-                    <div class="text-2xl font-black text-rose-600 dark:text-rose-400 mt-1">{{ totalAlpa }}</div>
-                    <div class="text-[10px] text-slate-400 mt-0.5">Ketidakhadiran</div>
-                </div>
+            <div class="print:hidden grid grid-cols-2 gap-3 lg:grid-cols-5">
+                <div class="flex items-center gap-3 rounded-xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900"><div class="rounded-full bg-sky-50 p-2.5 text-sky-600 dark:bg-sky-950"><Users class="h-6 w-6" /></div><div><p class="text-[10px] font-bold uppercase text-slate-500">Total Pegawai</p><p class="text-2xl font-black">{{ totalEmployees }}</p><p class="text-[10px] text-slate-400">Pegawai PJLP</p></div></div>
+                <div class="flex items-center gap-3 rounded-xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900"><div class="rounded-full bg-emerald-50 p-2.5 text-emerald-600 dark:bg-emerald-950"><UserCheck class="h-6 w-6" /></div><div><p class="text-[10px] font-bold uppercase text-emerald-700">Total Hadir (WFO)</p><p class="text-2xl font-black text-emerald-700 dark:text-emerald-300">{{ totalHadirWfo }}</p><p class="text-[10px] text-slate-400">Hari Kehadiran Fisik</p></div></div>
+                <div class="flex items-center gap-3 rounded-xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900"><div class="rounded-full bg-blue-50 p-2.5 text-blue-600 dark:bg-blue-950"><BriefcaseBusiness class="h-6 w-6" /></div><div><p class="text-[10px] font-bold uppercase text-blue-700">Dinas Luar (DL)</p><p class="text-2xl font-black text-blue-700 dark:text-blue-300">{{ totalDinasLuar }}</p><p class="text-[10px] text-slate-400">Penugasan Lapangan</p></div></div>
+                <div class="flex items-center gap-3 rounded-xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900"><div class="rounded-full bg-amber-50 p-2.5 text-amber-600 dark:bg-amber-950"><Stethoscope class="h-6 w-6" /></div><div><p class="text-[10px] font-bold uppercase text-amber-700">Izin / Cuti / Sakit</p><p class="text-2xl font-black text-amber-700 dark:text-amber-300">{{ totalIzinCuti }}</p><p class="text-[10px] text-slate-400">Keterangan Resmi</p></div></div>
+                <div class="col-span-2 flex items-center gap-3 rounded-xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900 lg:col-span-1"><div class="rounded-full bg-rose-50 p-2.5 text-rose-600 dark:bg-rose-950"><UserX class="h-6 w-6" /></div><div><p class="text-[10px] font-bold uppercase text-rose-700">Tanpa Keterangan (Alpa)</p><p class="text-2xl font-black text-rose-700 dark:text-rose-300">{{ totalAlpa }}</p><p class="text-[10px] text-slate-400">Ketidakhadiran</p></div></div>
             </div>
 
             <!-- ============================================================ -->
@@ -346,14 +389,28 @@ const totalAlpa = computed(() => props.recap?.reduce((acc, curr) => acc + (Numbe
             <div class="print:hidden bg-white dark:bg-slate-900 p-4 rounded-xl border border-slate-200/80 dark:border-slate-800 shadow-xs flex flex-wrap items-center justify-between gap-4">
                 <div class="flex flex-wrap items-center gap-3">
                     <div class="flex items-center gap-2">
-                        <Calendar class="w-4 h-4 text-slate-400" />
-                        <label class="text-xs font-bold text-slate-600 dark:text-slate-300">Periode:</label>
-                        <input
-                            type="month"
-                            v-model="filterPeriode"
-                            @change="applyFilter"
-                            class="rounded-lg border-slate-300 dark:border-slate-700 dark:bg-slate-800 text-xs shadow-xs focus:ring-blue-500 focus:border-blue-500 py-1.5 px-3"
-                        />
+                        <label class="flex items-center gap-1.5 select-none">
+                            <Calendar class="w-4 h-4 text-slate-400" />
+                            <span class="text-xs font-bold text-slate-600 dark:text-slate-300">Periode:</span>
+                        </label>
+                        <select
+                            v-model="recapMonth"
+                            @change="updateRecapPeriod"
+                            class="rounded-lg border-slate-300 dark:border-slate-700 dark:bg-slate-800 text-xs font-bold text-slate-800 dark:text-slate-200 shadow-xs focus:ring-blue-500 focus:border-blue-500 py-1.5 px-3 cursor-pointer"
+                        >
+                            <option v-for="m in monthList.filter(x => x.value !== 'all')" :key="m.value" :value="m.value">
+                                {{ m.label }}
+                            </option>
+                        </select>
+                        <select
+                            v-model="recapYear"
+                            @change="updateRecapPeriod"
+                            class="rounded-lg border-slate-300 dark:border-slate-700 dark:bg-slate-800 text-xs font-bold text-slate-800 dark:text-slate-200 shadow-xs focus:ring-blue-500 focus:border-blue-500 py-1.5 px-3 cursor-pointer"
+                        >
+                            <option v-for="y in availableYears" :key="y" :value="String(y)">
+                                {{ y }}
+                            </option>
+                        </select>
                     </div>
 
                     <div v-if="!isPjlp" class="flex items-center gap-2">
@@ -368,12 +425,115 @@ const totalAlpa = computed(() => props.recap?.reduce((acc, curr) => acc + (Numbe
                             <option v-for="s in seksiList" :key="s" :value="s">{{ s }}</option>
                         </select>
                     </div>
+                    <div v-if="!isPjlp" class="flex items-center gap-2">
+                        <label for="recap-user" class="text-xs font-bold text-slate-600 dark:text-slate-300">PJLP:</label>
+                        <select id="recap-user" v-model="filterUser" @change="applyFilter" class="rounded-lg border-slate-300 dark:border-slate-700 dark:bg-slate-800 text-xs shadow-xs">
+                            <option value="">Seluruh PJLP</option>
+                            <option v-for="person in people" :key="person.id" :value="person.id">{{ person.nama_lengkap }} ({{ person.pin || '-' }})</option>
+                        </select>
+                    </div>
                 </div>
 
                 <div class="text-xs text-slate-500 font-medium">
                     Menampilkan <span class="font-bold text-slate-900 dark:text-slate-100">{{ recap?.length || 0 }}</span> pegawai
                 </div>
             </div>
+
+            <section v-if="compensationView" class="overflow-hidden rounded-2xl border border-blue-200 bg-white shadow-sm dark:border-blue-900 dark:bg-slate-900 print:hidden">
+                <div class="flex items-center gap-3 bg-gradient-to-r from-blue-900 via-blue-700 to-sky-500 px-5 py-4 text-white print:bg-blue-900">
+                    <div class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-white/15"><Scale class="h-6 w-6" /></div>
+                    <div>
+                        <h2 class="text-base font-bold sm:text-lg">Kompensasi Lembur vs Keterlambatan</h2>
+                        <p class="text-xs text-blue-100">{{ selectedPerson?.nama_lengkap || 'PJLP' }} · {{ periodeFormatted }} · Perbandingan akumulasi pada periode terpilih</p>
+                    </div>
+                </div>
+                <div class="space-y-4 p-4 sm:p-5">
+                    <div class="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+                        <div class="flex items-center gap-3 rounded-xl border border-emerald-200 bg-emerald-50 p-4 dark:border-emerald-900 dark:bg-emerald-950/30">
+                            <div class="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-emerald-100 text-emerald-700 dark:bg-emerald-900"><Timer class="h-6 w-6" /></div>
+                            <div><p class="text-xs font-semibold text-slate-700 dark:text-slate-200">Akumulasi lembur</p><p class="font-mono text-2xl font-black text-emerald-700 dark:text-emerald-300">{{ formatSeconds(compensationView.overtime) }}</p><p class="text-[11px] text-slate-500">{{ formatMinutes(compensationView.overtime) }} menit</p></div>
+                        </div>
+                        <div class="flex items-center gap-3 rounded-xl border border-rose-200 bg-rose-50 p-4 dark:border-rose-900 dark:bg-rose-950/30">
+                            <div class="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-rose-100 text-rose-700 dark:bg-rose-900"><Clock class="h-6 w-6" /></div>
+                            <div><p class="text-xs font-semibold text-slate-700 dark:text-slate-200">Akumulasi keterlambatan</p><p class="font-mono text-2xl font-black text-rose-700 dark:text-rose-300">{{ formatSeconds(compensationView.late) }}</p><p class="text-[11px] text-slate-500">{{ formatMinutes(compensationView.late) }} menit</p></div>
+                        </div>
+                        <div class="flex flex-col justify-center rounded-xl border border-slate-200 bg-slate-50 p-4 text-center dark:border-slate-700 dark:bg-slate-800/60">
+                            <p class="text-xs font-semibold text-slate-600 dark:text-slate-300">Selisih akumulasi (lembur − terlambat)</p>
+                            <p class="font-mono text-2xl font-black" :class="compensationView.difference >= 0 ? 'text-emerald-700 dark:text-emerald-300' : 'text-rose-700 dark:text-rose-300'">{{ compensationView.difference >= 0 ? '+' : '−' }}{{ formatSeconds(Math.abs(compensationView.difference)) }}</p>
+                            <p class="text-[11px] text-slate-500">Selisih akhir periode sebelum pulang cepat dan alpa</p>
+                        </div>
+                        <div class="flex items-center gap-3 rounded-xl border p-4" :class="compensationView.uncovered === 0 ? 'border-emerald-200 bg-emerald-50 dark:border-emerald-900 dark:bg-emerald-950/30' : 'border-amber-200 bg-amber-50 dark:border-amber-900 dark:bg-amber-950/30'">
+                            <CheckCircle2 v-if="compensationView.uncovered === 0" class="h-10 w-10 shrink-0 text-emerald-700" />
+                            <AlertCircle v-else class="h-10 w-10 shrink-0 text-amber-700" />
+                            <div><p class="text-sm font-bold text-slate-900 dark:text-slate-100">{{ compensationView.late === 0 ? 'Tidak ada keterlambatan' : (compensationView.uncovered === 0 ? 'Keterlambatan tertutup saldo' : 'Masih ada keterlambatan') }}</p><p class="text-xs text-slate-600 dark:text-slate-300">{{ compensationView.uncovered === 0 ? `Saldo akhir ${formatSeconds(compensationView.balance)}` : `${formatSeconds(compensationView.uncovered)} belum tertutup saldo` }}</p></div>
+                        </div>
+                    </div>
+                    <div class="grid gap-4 rounded-xl border border-blue-100 bg-blue-50/40 p-4 dark:border-blue-900 dark:bg-blue-950/20 lg:grid-cols-[minmax(0,1fr)_220px]">
+                        <div class="space-y-2.5">
+                            <h3 class="text-xs font-bold text-slate-800 dark:text-slate-100">Perbandingan durasi</h3>
+                            <div class="grid grid-cols-[75px_minmax(0,1fr)_125px] items-center gap-2 text-xs"><span class="font-semibold">Lembur</span><div class="h-3 overflow-hidden rounded-full bg-slate-200 dark:bg-slate-700"><div class="h-full rounded-full bg-emerald-500" :style="{ width: compensationView.overtimeWidth }"></div></div><span class="text-right font-mono">{{ formatSeconds(compensationView.overtime) }}</span></div>
+                            <div class="grid grid-cols-[75px_minmax(0,1fr)_125px] items-center gap-2 text-xs"><span class="font-semibold">Terlambat</span><div class="h-3 overflow-hidden rounded-full bg-slate-200 dark:bg-slate-700"><div class="h-full rounded-full bg-rose-500" :style="{ width: compensationView.lateWidth }"></div></div><span class="text-right font-mono">{{ formatSeconds(compensationView.late) }}</span></div>
+                        </div>
+                        <div class="flex items-center gap-3 border-t border-blue-100 pt-3 dark:border-blue-900 lg:border-l lg:border-t-0 lg:pl-4 lg:pt-0"><Target class="h-9 w-9 shrink-0 text-blue-600" /><div><p class="text-xs font-semibold">Keterlambatan terkompensasi</p><p class="text-3xl font-black text-emerald-700 dark:text-emerald-300">{{ compensationView.coverage }}%</p><p class="text-[11px] text-slate-500">{{ formatSeconds(compensationView.used) }} saldo dipakai</p></div></div>
+                    </div>
+                    <p class="text-[11px] leading-relaxed text-slate-500"><Info class="mr-1 inline h-3.5 w-3.5" />Seluruh lembur periode terpilih dapat menutup keterlambatan pada periode yang sama, termasuk tanggal sebelum lembur. Pulang cepat dan alpa tetap dihitung terpisah.</p>
+                </div>
+            </section>
+
+            <div class="print:hidden bg-white dark:bg-slate-900 p-4 rounded-xl border border-slate-200 dark:border-slate-800">
+                <div class="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                        <h2 class="font-bold text-sm">Hari Libur Nasional {{ recapYear }}</h2>
+                        <p class="text-xs text-slate-500">{{ holidayCalendar ? `${Object.keys(holidayCalendar.dates).length} tanggal ditarik ${holidayCalendar.pulled_at}` : 'Belum ada kalender tersimpan untuk tahun ini. Hari libur nasional belum diperhitungkan.' }}</p>
+                    </div>
+                    <button v-if="!isPjlp" type="button" @click="pullHolidays" :disabled="pullingHolidays" class="px-3 py-2 rounded-lg bg-blue-600 text-white text-xs font-bold disabled:opacity-50">{{ pullingHolidays ? 'Menarik...' : 'Tarik Hari Libur dari API' }}</button>
+                </div>
+                <div v-if="holidayCalendar" class="mt-3 grid sm:grid-cols-2 lg:grid-cols-3 gap-1 text-xs max-h-36 overflow-y-auto">
+                    <div v-for="(name, date) in holidayCalendar.dates" :key="date"><strong>{{ date }}</strong> — {{ name }}</div>
+                </div>
+            </div>
+
+            <div v-if="!filterUser && !isPjlp" class="bg-white dark:bg-slate-900 p-4 rounded-xl border border-slate-200 dark:border-slate-800 overflow-x-auto">
+                <h2 class="font-bold text-lg">Ringkasan Absensi dan Pengurangan Seluruh PJLP</h2>
+                <p class="text-xs text-slate-500 dark:text-slate-400 mb-3">Terlambat adalah durasi sebelum saldo lembur dipakai; alpa dihitung dalam hari; saldo lembur adalah sisa akhir bulan. Total pengurangan sudah memperhitungkan saldo yang dipakai, pulang cepat, dan jam kerja pada hari alpa. Durasi ditampilkan dalam jam:menit:detik.</p>
+                <table class="w-full text-xs"><thead><tr class="bg-slate-100 dark:bg-slate-800"><th class="p-2 text-left">Nama</th><th class="p-2">Total terlambat</th><th class="p-2">Total alpa (hari)</th><th class="p-2">Sisa saldo lembur</th><th class="p-2">Total pengurangan</th></tr></thead>
+                    <tbody><tr v-for="item in recap" :key="item.user_id" class="border-t border-slate-200 dark:border-slate-700"><td class="p-2">{{ item.nama_lengkap }}</td><td class="p-2 text-center font-mono">{{ formatSeconds(calculations?.[item.user_id]?.totals.late) }}</td><td class="p-2 text-center">{{ calculations?.[item.user_id]?.totals.missing }}</td><td class="p-2 text-center font-mono">{{ formatSeconds(calculations?.[item.user_id]?.totals.compensation_balance) }}</td><td class="p-2 text-center font-mono">{{ formatSeconds(calculations?.[item.user_id]?.totals.total_deduction) }}</td></tr></tbody>
+                </table>
+                <p class="text-sm font-bold mt-3">Total pengurangan seluruh PJLP: {{ formatSeconds(totalDeduction) }}</p>
+            </div>
+
+            <section v-if="selectedCalculation" class="space-y-4 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900 sm:p-5 print:break-inside-avoid">
+                <h2 class="text-base font-bold text-slate-900 dark:text-slate-100 sm:text-lg">Rincian Perhitungan Pengurangan — {{ selectedPerson?.nama_lengkap || 'PJLP' }}</h2>
+                <div class="grid grid-cols-2 gap-2 text-xs text-slate-600 dark:text-slate-300 md:grid-cols-5">
+                    <div>Hari kerja: <strong class="text-slate-900 dark:text-white">{{ selectedCalculation.totals.work_days }}</strong></div>
+                    <div>Hadir lengkap: <strong class="text-slate-900 dark:text-white">{{ selectedCalculation.totals.complete }}</strong></div>
+                    <div>Hadir tidak lengkap: <strong class="text-slate-900 dark:text-white">{{ selectedCalculation.totals.incomplete }}</strong></div>
+                    <div>Tanpa data/alpa: <strong class="text-slate-900 dark:text-white">{{ selectedCalculation.totals.missing }}</strong></div>
+                    <div>Hari libur: <strong class="text-slate-900 dark:text-white">{{ selectedCalculation.totals.holidays }}</strong></div>
+                </div>
+                <div class="overflow-x-auto rounded-lg border border-slate-200 dark:border-slate-700">
+                    <table class="w-full min-w-[620px] border-collapse text-xs">
+                        <thead><tr class="bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-200"><th class="p-2.5 text-left">Komponen</th><th class="p-2.5 text-right">Total (HH:MM:SS)</th><th class="p-2.5 text-right">Menit</th></tr></thead>
+                        <tbody>
+                            <tr v-for="row in [['Terlambat', 'late'], ['Pulang cepat', 'early'], ['Lembur masuk saldo (hari kerja maks. 90 menit; libur nasional maks. 8 jam)', 'compensation'], ['Saldo dipakai untuk terlambat', 'compensation_used'], ['Sisa saldo akhir bulan', 'compensation_balance'], ['Pengurangan waktu (terlambat setelah saldo + pulang cepat)', 'time_deduction'], ['Potongan absen (ketidakhadiran/tanpa data)', 'absence_deduction'], ['Total pengurangan', 'total_deduction']]" :key="row[1]" class="border-t border-slate-200 dark:border-slate-700" :class="row[1] === 'time_deduction' ? 'bg-emerald-50 dark:bg-emerald-950/20' : row[1] === 'absence_deduction' ? 'bg-rose-50 dark:bg-rose-950/20' : row[1] === 'total_deduction' ? 'font-bold bg-slate-50 dark:bg-slate-800/60' : ''">
+                                <td class="p-2.5">{{ row[0] }}</td><td class="p-2.5 text-right font-mono">{{ formatSeconds(selectedCalculation.totals[row[1]]) }}</td><td class="p-2.5 text-right">{{ formatMinutes(selectedCalculation.totals[row[1]]) }}</td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </div>
+                <div class="grid gap-3 md:grid-cols-2">
+                    <div class="flex items-center gap-3 rounded-xl border border-slate-200 bg-slate-50 p-3 dark:border-slate-700 dark:bg-slate-800/50"><Calendar class="h-8 w-8 shrink-0 text-blue-600" /><div><p class="text-xs font-semibold">Ekuivalen Hari Pengurangan</p><p class="text-xl font-black text-emerald-700 dark:text-emerald-300">{{ selectedCalculation.totals.day_equivalent.toFixed(4) }} hari</p><p class="text-[11px] text-slate-500">Total pengurangan / total jam kerja</p></div></div>
+                    <div class="flex items-start gap-3 rounded-xl border border-blue-200 bg-blue-50 p-3 dark:border-blue-900 dark:bg-blue-950/20"><Info class="h-6 w-6 shrink-0 text-blue-600" /><div class="text-xs"><p class="font-bold">Catatan perhitungan</p><p>Pengurangan waktu: {{ formatSeconds(selectedCalculation.totals.time_deduction) }} setelah saldo dipakai.</p><p>Potongan absen: {{ formatSeconds(selectedCalculation.totals.absence_deduction) }} dari {{ selectedCalculation.totals.missing }} hari alpa.</p></div></div>
+                </div>
+            </section>
+
+            <section v-if="selectedCalculation" class="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900 sm:p-5">
+                <h2 class="mb-3 text-base font-bold text-slate-900 dark:text-slate-100 sm:text-lg">Rincian Harian</h2>
+                <div class="overflow-x-auto rounded-lg border border-slate-200 dark:border-slate-700"><table class="w-full min-w-[1120px] border-collapse text-xs">
+                    <thead><tr class="bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-200"><th v-for="title in ['Tanggal', 'Jadwal', 'Scan masuk', 'Scan pulang', 'Terlambat', 'Pulang cepat', 'Lembur', 'Saldo dialokasikan', 'Sisa alokasi bulan', 'Pengurangan', 'Potong absen', 'Keterangan']" :key="title" class="p-2 text-left whitespace-nowrap">{{ title }}</th></tr></thead>
+                    <tbody><tr v-for="day in selectedCalculation.days" :key="day.date" class="border-t border-slate-200 dark:border-slate-700" :class="{'bg-rose-50 dark:bg-rose-950/20': day.absence_deduction !== '00:00:00'}"><td v-for="field in ['date', 'schedule', 'scan_in', 'scan_out', 'late', 'early', 'compensation', 'compensation_used', 'compensation_balance', 'time_deduction', 'absence_deduction', 'status']" :key="field" class="p-2 whitespace-nowrap">{{ day[field] || '-' }}</td></tr></tbody>
+                </table></div>
+            </section>
 
             <!-- ============================================================ -->
             <!-- TABEL REKAPITULASI RESMI                                     -->
@@ -610,7 +770,7 @@ const totalAlpa = computed(() => props.recap?.reduce((acc, curr) => acc + (Numbe
                             >
                                 <option value="all">Semua Tahun</option>
                                 <option v-for="yr in availableYears" :key="yr" :value="String(yr)">
-                                    Tahun {{ yr }}
+                                    {{ yr }}
                                 </option>
                             </select>
                         </div>

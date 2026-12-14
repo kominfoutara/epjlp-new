@@ -23,6 +23,7 @@ import {
     UserX,
     LogIn,
     LogOut,
+    CalendarCheck,
     ShieldCheck,
     ChevronLeft,
     ChevronRight,
@@ -49,9 +50,19 @@ const filterSearch = ref(props.filters?.search || '');
 
 // PJLP Filter state
 const filterMonth = ref(props.filters?.bulan || new Date().toISOString().slice(0, 7));
+const parsePjlpMonth = (val) => (val && val.includes('-') ? val.split('-')[1] : currentMonthNow);
+const parsePjlpYear = (val) => (val && val.includes('-') ? val.split('-')[0] : String(currentYearNow));
+const pjlpFilterMonth = ref(parsePjlpMonth(filterMonth.value));
+const pjlpFilterYear = ref(parsePjlpYear(filterMonth.value));
+
+const updatePjlpPeriodFilter = () => {
+    filterMonth.value = `${pjlpFilterYear.value}-${pjlpFilterMonth.value}`;
+    applyPjlpFilter();
+};
 
 // Real-time State
 const isRefreshing = ref(false);
+const refreshError = ref('');
 const lastUpdated = ref(new Date().toLocaleTimeString('id-ID'));
 const currentTime = ref(props.serverTime || new Date().toLocaleTimeString('id-ID'));
 const liveStats = ref(props.stats || {
@@ -61,31 +72,15 @@ const liveStats = ref(props.stats || {
     sedang_bekerja: 0,
     terlambat: 0,
     belum_hadir: 0,
+    total_sakit: 0,
+    total_izin: 0,
+    total_cuti: 0,
+    sakit: 0,
+    izin: 0,
+    cuti: 0,
 });
 const todayAttendance = ref(props.todayAttendance || null);
 const liveList = ref(props.list || { data: [], total: 0 });
-const refreshError = ref('');
-const isNavigating = ref(false);
-let pollController = null;
-let pollVersion = 0;
-let removeStartListener = null;
-let removeFinishListener = null;
-const cancelPolling = () => {
-    pollVersion++;
-    pollController?.abort();
-    pollController = null;
-    isRefreshing.value = false;
-};
-const pollingContext = () => JSON.stringify([
-    props.filters, filterDate.value, filterSeksi.value, filterSearch.value, liveList.value?.current_page || 1,
-]);
-watch([filterDate, filterSeksi, filterSearch], cancelPolling, { flush: 'sync' });
-watch(() => props.filters, (filters) => {
-    filterDate.value = filters?.tanggal || props.todayDate;
-    filterSeksi.value = filters?.seksi || '';
-    filterSearch.value = filters?.search || '';
-    if (filters?.bulan) filterMonth.value = filters.bulan;
-});
 
 // Sinkronisasi reaktif jika props berubah dari server
 watch(() => props.list, (newList) => {
@@ -101,7 +96,7 @@ watch(() => props.todayAttendance, (newAtt) => {
 }, { deep: true });
 
 let clockInterval = null;
-let pollInterval = null;
+let pollInFlight = false;
 
 // Sync & Connection Test State
 const isSyncing = ref(false);
@@ -149,19 +144,10 @@ const getSelectedPeriodLabel = () => {
 };
 
 const openSyncModal = () => {
-    const selectedDate = filterDate.value || props.todayDate;
-    syncMonth.value = selectedDate.slice(5, 7);
-    syncYear.value = selectedDate.slice(0, 4);
-    const selectedYear = Number(syncYear.value);
-    if (!availableYears.value.includes(selectedYear)) {
-        availableYears.value = [...availableYears.value, selectedYear].sort((a, b) => a - b);
-    }
     connectionStatus.value = null;
     showSyncModal.value = true;
 };
 
-// Presensi Mandiri State
-const isSubmittingPresensi = ref(false);
 
 // Clock ticker
 const startClock = () => {
@@ -171,53 +157,60 @@ const startClock = () => {
     }, 1000);
 };
 
-// Real-time Background Polling
-const pollRealtimeData = async (silent = true) => {
-    if (isNavigating.value || isSyncing.value || pollController || (!props.isPjlp && !filterDate.value)) return;
-    const context = pollingContext();
-    const version = ++pollVersion;
-    const controller = new AbortController();
-    pollController = controller;
-    if (!silent) isRefreshing.value = true;
+// Pembaruan data hanya berjalan ketika tombol ditekan.
+const refreshAttendanceData = async () => {
+    if (pollInFlight) return;
+    refreshError.value = '';
+    if (props.isPjlp) {
+        pollInFlight = true;
+        isRefreshing.value = true;
+        return new Promise((resolve, reject) => router.reload({
+            only: ['attendances', 'todayAttendance'],
+            preserveScroll: true,
+            preserveState: true,
+            onSuccess: resolve,
+            onError: () => { refreshError.value = 'Gagal memperbarui data absensi. Coba lagi.'; reject(new Error('Gagal memperbarui absensi')); },
+            onFinish: () => {
+                pollInFlight = false;
+                isRefreshing.value = false;
+            },
+        }));
+    }
+    pollInFlight = true;
+    isRefreshing.value = true;
     try {
         const response = await axios.get(route('attendance.realtime-feed'), {
-            signal: controller.signal,
-            timeout: 15000,
             params: {
-                tanggal: props.filters?.tanggal || props.todayDate,
-                seksi: props.filters?.seksi || undefined,
-                search: props.filters?.search || undefined,
+                tanggal: filterDate.value,
+                seksi: filterSeksi.value || undefined,
+                search: filterSearch.value || undefined,
                 page: liveList.value?.current_page || 1,
             }
         });
 
-        if (version !== pollVersion || context !== pollingContext() || isNavigating.value) return;
         if (response.data) {
-            refreshError.value = '';
             currentTime.value = response.data.server_time || currentTime.value;
             lastUpdated.value = new Date().toLocaleTimeString('id-ID');
 
-            if (props.isPjlp) {
-                todayAttendance.value = response.data.today_attendance;
-            } else {
-                if (response.data.stats) {
-                    liveStats.value = response.data.stats;
-                }
-                if (response.data.list) {
-                    liveList.value = response.data.list;
-                }
+            if (response.data.stats) {
+                liveStats.value = response.data.stats;
+            }
+            if (response.data.list) {
+                liveList.value = response.data.list;
             }
         }
     } catch (e) {
-        if (!axios.isCancel(e) && version === pollVersion) {
-            refreshError.value = 'Pembaruan absensi gagal. Data terakhir tetap ditampilkan; silakan muat ulang.';
-        }
+        refreshError.value = 'Gagal memperbarui data absensi. Coba lagi.';
+        throw e;
     } finally {
-        if (version === pollVersion) {
-            pollController = null;
-            isRefreshing.value = false;
-        }
+        pollInFlight = false;
+        isRefreshing.value = false;
     }
+};
+
+const handleHeaderRefresh = (event) => {
+    event.detail.handled = true;
+    event.detail.promise = refreshAttendanceData();
 };
 
 const goToPage = (pageOrUrl) => {
@@ -289,7 +282,6 @@ const formatPaginationLabel = (label) => {
 };
 
 const applyAdminFilter = () => {
-    if (!filterDate.value) filterDate.value = props.todayDate;
     router.get(route('attendance.index'), {
         tanggal: filterDate.value,
         seksi: filterSeksi.value || undefined,
@@ -313,36 +305,14 @@ const applyPjlpFilter = () => {
     }, { preserveState: true, replace: true });
 };
 
-// Presensi Mandiri Realtime untuk PJLP
-const submitPresensiMandiri = () => {
-    if (isSubmittingPresensi.value) return;
 
-    const actionText = !todayAttendance.value?.absen_masuk
-        ? 'catat presensi MASUK'
-        : 'catat presensi PULANG';
-
-    if (!confirm(`Konfirmasi: Apakah Anda ingin melakukan ${actionText} sekarang pada pukul ${currentTime.value} WIB?`)) {
-        return;
-    }
-
-    isSubmittingPresensi.value = true;
-    router.post(route('attendance.presensi-mandiri'), {}, {
-        onSuccess: () => {
-            pollRealtimeData(false);
-        },
-        onFinish: () => {
-            isSubmittingPresensi.value = false;
-        }
-    });
-};
 
 const triggerSync = () => {
     isSyncing.value = true;
-    router.post(route('attendance.sync'), {
+    router.post(route('attendance.sync', undefined, false), {
         ip: machineIp.value || undefined,
         bulan: syncMonth.value,
         tahun: syncYear.value,
-        tanggal: filterDate.value,
     }, {
         preserveState: false,
         onSuccess: (page) => {
@@ -382,18 +352,13 @@ const testConnection = async () => {
     isTesting.value = true;
     connectionStatus.value = null;
     try {
-        const response = await fetch(route('attendance.test-connection'), {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-                'X-CSRF-TOKEN': document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') || '',
-            },
-            body: JSON.stringify({ ip: machineIp.value || undefined }),
+        const response = await axios.post('/absensi/test-connection', {
+            ip: machineIp.value || undefined,
         });
-        const data = await response.json();
-        connectionStatus.value = data;
+        connectionStatus.value = response.data;
     } catch (err) {
-        connectionStatus.value = { success: false, message: 'Gagal menghubungi server: ' + err.message };
+        const errMsg = err.response?.data?.message || err.message || 'Gagal menghubungi server';
+        connectionStatus.value = { success: false, message: errMsg };
     } finally {
         isTesting.value = false;
     }
@@ -415,26 +380,13 @@ const formatIndonesianDate = (dateStr) => {
 };
 
 onMounted(() => {
-    removeStartListener = router.on('start', () => {
-        isNavigating.value = true;
-        cancelPolling();
-    });
-    removeFinishListener = router.on('finish', () => {
-        isNavigating.value = false;
-    });
+    window.addEventListener('app-refresh-page', handleHeaderRefresh);
     startClock();
-    // Poll data realtime otomatis setiap 12 detik di latar belakang tanpa reload halaman
-    pollInterval = setInterval(() => {
-        pollRealtimeData(true);
-    }, 12000);
 });
 
 onUnmounted(() => {
-    cancelPolling();
-    removeStartListener?.();
-    removeFinishListener?.();
+    window.removeEventListener('app-refresh-page', handleHeaderRefresh);
     if (clockInterval) clearInterval(clockInterval);
-    if (pollInterval) clearInterval(pollInterval);
 });
 </script>
 
@@ -448,20 +400,21 @@ onUnmounted(() => {
                     <div class="flex items-center gap-2 mb-1.5 flex-wrap">
                         <span class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-emerald-100 text-emerald-800 border border-emerald-200">
                             <span class="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
-                            Live Presensi Terpadu
+                            Presensi Terpadu
                         </span>
-                        <span class="text-xs text-slate-400">• Fingerprint & Real-time Log</span>
+                        <span class="text-xs text-slate-400">• Fingerprint & Data Kehadiran</span>
                     </div>
                     <h1 class="text-2xl font-black tracking-tight text-slate-900">
-                        {{ isPjlp ? 'Presensi Real-time Saya' : 'Monitoring Presensi Pegawai PJLP' }}
+                        {{ isPjlp ? 'Presensi Saya' : 'Monitoring Presensi Pegawai PJLP' }}
                     </h1>
                     <p class="text-xs text-slate-500 mt-0.5">
-                        {{ isPjlp ? 'Catatan dan pemantauan realtime jam kehadiran masuk dan pulang kantor' : 'Pemantauan realtime data kehadiran fingerprint pegawai PJLP secara live & otomatis' }}
+                        {{ isPjlp ? 'Catatan jam kehadiran masuk dan pulang kantor' : 'Data kehadiran pegawai PJLP; gunakan tombol Perbarui Data untuk mengambil data terbaru' }}
                     </p>
                 </div>
 
                 <!-- Right Action Bar: Export & Actions -->
                 <div class="flex flex-wrap items-center gap-2.5">
+                    <span v-if="refreshError" class="text-xs text-rose-700" role="alert">{{ refreshError }}</span>
                     <!-- Unduh Excel Harian -->
                     <button
                         type="button"
@@ -509,139 +462,35 @@ onUnmounted(() => {
 
         <div class="max-w-7xl mx-auto space-y-6">
             <!-- ============================================================ -->
-            <!-- REALTIME NOTIFICATION STRIP                                   -->
-            <!-- ============================================================ -->
-            <div class="bg-white px-4 py-2.5 rounded-xl border border-slate-200/80 shadow-xs flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
-                <div class="flex items-center gap-2.5">
-                    <span class="relative flex h-2.5 w-2.5">
-                        <span class="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
-                        <span class="relative inline-flex rounded-full h-2.5 w-2.5 bg-emerald-500"></span>
-                    </span>
-                    <span class="font-semibold text-slate-800">
-                        Sinkronisasi Real-time Otomatis
-                    </span>
-                    <span class="text-slate-400">•</span>
-                    <span class="text-slate-500">Terakhir diperbarui: <span class="font-mono font-bold text-slate-700">{{ lastUpdated }} WIB</span></span>
-                </div>
-                <div class="text-[11px] text-slate-500 flex items-center gap-1.5">
-                    <Calendar class="w-3.5 h-3.5 text-slate-400" />
-                    <span>Hari ini: <strong class="text-slate-700">{{ formatIndonesianDate(todayDate || new Date()) }}</strong></span>
-                </div>
-            </div>
-
-            <!-- ============================================================ -->
             <!-- TAMPILAN PRESENSI UNTUK PEGAWAI PJLP                         -->
             <!-- ============================================================ -->
             <div v-if="isPjlp" class="space-y-6">
-                <!-- KARTU UTAMA: STATUS PRESENSI REALTIME HARI INI -->
-                <div class="bg-gradient-to-br from-slate-900 via-slate-850 to-slate-800 text-white rounded-2xl p-6 shadow-xl border border-slate-700/60 relative overflow-hidden">
-                    <!-- Background ambient glow -->
-                    <div class="absolute -right-10 -bottom-10 w-64 h-64 bg-blue-600/10 rounded-full blur-3xl pointer-events-none"></div>
-
-                    <div class="relative z-10 flex flex-col md:flex-row md:items-center justify-between gap-6">
-                        <!-- Left Info -->
-                        <div class="space-y-2 max-w-lg">
-                            <div class="flex items-center gap-2">
-                                <span class="px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 flex items-center gap-1.5">
-                                    <span class="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-ping"></span>
-                                    Status Kehadiran Hari Ini
-                                </span>
-                                <span class="text-xs text-slate-400">{{ formatIndonesianDate(todayDate) }}</span>
-                            </div>
-
-                            <h2 class="text-xl sm:text-2xl font-black tracking-tight text-white flex items-center gap-2">
-                                <Fingerprint class="w-6 h-6 text-emerald-400" />
-                                <span>{{ $page.props.auth.user.nama_lengkap }}</span>
-                            </h2>
-
-                            <p class="text-xs text-slate-300 leading-relaxed">
-                                Sistem mencatat waktu kehadiran secara realtime. Pastikan jam masuk dan pulang Anda terekam dengan akurat sesuai jadwal kerja kantor.
-                            </p>
-
-                            <!-- Live Digital Clock Display -->
-                            <div class="inline-flex items-center gap-2 pt-1 font-mono text-xs text-slate-300">
-                                <Clock class="w-4 h-4 text-emerald-400" />
-                                <span>Jam Saat Ini:</span>
-                                <span class="font-bold text-white text-sm bg-slate-800/80 px-2 py-0.5 rounded border border-slate-700">{{ currentTime }} WIB</span>
-                            </div>
-                        </div>
-
-                        <!-- Right Info: Attendance Cards & Action -->
-                        <div class="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
-                            <!-- Card Absen Masuk -->
-                            <div class="bg-white/10 backdrop-blur-md rounded-xl p-4 border border-white/10 min-w-[150px]">
-                                <div class="text-[10px] uppercase font-bold tracking-wider text-slate-300 flex items-center gap-1.5 mb-1">
-                                    <LogIn class="w-3.5 h-3.5 text-emerald-400" />
-                                    <span>Absen Masuk</span>
-                                </div>
-                                <div class="text-lg font-mono font-black" :class="todayAttendance?.absen_masuk ? 'text-emerald-300' : 'text-slate-400'">
-                                    {{ todayAttendance?.absen_masuk || '--:--:--' }}
-                                </div>
-                                <div class="text-[10px] mt-1 font-medium" :class="todayAttendance?.terlambat && todayAttendance?.terlambat !== '00:00:00' ? 'text-rose-400' : 'text-emerald-400'">
-                                    {{ todayAttendance?.absen_masuk ? (todayAttendance?.terlambat && todayAttendance?.terlambat !== '00:00:00' ? 'Terlambat ' + todayAttendance.terlambat : 'Tepat Waktu') : 'Belum Absen Masuk' }}
-                                </div>
-                            </div>
-
-                            <!-- Card Absen Pulang -->
-                            <div class="bg-white/10 backdrop-blur-md rounded-xl p-4 border border-white/10 min-w-[150px]">
-                                <div class="text-[10px] uppercase font-bold tracking-wider text-slate-300 flex items-center gap-1.5 mb-1">
-                                    <LogOut class="w-3.5 h-3.5 text-blue-400" />
-                                    <span>Absen Pulang</span>
-                                </div>
-                                <div class="text-lg font-mono font-black" :class="todayAttendance?.absen_pulang ? 'text-blue-300' : 'text-slate-400'">
-                                    {{ todayAttendance?.absen_pulang || '--:--:--' }}
-                                </div>
-                                <div class="text-[10px] mt-1 text-slate-400 font-medium">
-                                    {{ todayAttendance?.absen_pulang ? 'Selesai Bertugas' : 'Belum Absen Pulang' }}
-                                </div>
-                            </div>
-
-                            <!-- Quick Action Button -->
-                            <div class="flex flex-col justify-center">
-                                <button
-                                    v-if="!todayAttendance?.absen_masuk"
-                                    type="button"
-                                    @click="submitPresensiMandiri"
-                                    :disabled="isSubmittingPresensi"
-                                    class="px-5 py-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-white font-bold text-xs shadow-lg transition active:scale-95 disabled:opacity-50 flex items-center justify-center gap-2"
-                                >
-                                    <LogIn class="w-4 h-4" />
-                                    <span>{{ isSubmittingPresensi ? 'Mencatat...' : 'Presensi Masuk' }}</span>
-                                </button>
-                                <button
-                                    v-else-if="!todayAttendance?.absen_pulang"
-                                    type="button"
-                                    @click="submitPresensiMandiri"
-                                    :disabled="isSubmittingPresensi"
-                                    class="px-5 py-3 rounded-xl bg-blue-500 hover:bg-blue-400 text-white font-bold text-xs shadow-lg transition active:scale-95 disabled:opacity-50 flex items-center justify-center gap-2"
-                                >
-                                    <LogOut class="w-4 h-4" />
-                                    <span>{{ isSubmittingPresensi ? 'Mencatat...' : 'Presensi Pulang' }}</span>
-                                </button>
-                                <div
-                                    v-else
-                                    class="px-4 py-2.5 rounded-xl bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 text-xs font-bold flex items-center gap-2"
-                                >
-                                    <CheckCircle2 class="w-4 h-4 text-emerald-400" />
-                                    <span>Kehadiran Lengkap</span>
-                                </div>
-                            </div>
-                        </div>
-                    </div>
-                </div>
-
-                <!-- Filter Bulan -->
-                <div class="bg-white p-4 rounded-xl border border-slate-200/80 shadow-xs flex items-center justify-between">
-                    <div class="flex items-center gap-2">
+                <!-- Filter Bulan & Tahun -->
+                <div class="bg-white dark:bg-slate-900 p-4 rounded-xl border border-slate-200/80 dark:border-slate-800 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div class="flex items-center gap-2 select-none">
                         <Calendar class="w-4 h-4 text-slate-400" />
-                        <label class="text-xs font-bold text-slate-700">Riwayat Presensi Periode Bulan:</label>
+                        <span class="text-xs font-bold text-slate-700 dark:text-slate-300">Riwayat Presensi Periode:</span>
                     </div>
-                    <input
-                        type="month"
-                        v-model="filterMonth"
-                        @change="applyPjlpFilter"
-                        class="rounded-lg border-slate-300 text-xs shadow-xs focus:ring-blue-500 focus:border-blue-500 py-1.5 px-3 font-semibold text-slate-800"
-                    />
+                    <div class="flex items-center gap-2">
+                        <select
+                            v-model="pjlpFilterMonth"
+                            @change="updatePjlpPeriodFilter"
+                            class="rounded-xl border-slate-300 dark:border-slate-700 dark:bg-slate-800 text-xs font-bold text-slate-800 dark:text-slate-200 focus:ring-blue-500 focus:border-blue-500 shadow-xs py-1.5 px-3 cursor-pointer"
+                        >
+                            <option v-for="m in monthList.filter(x => x.value !== 'all')" :key="m.value" :value="m.value">
+                                {{ m.label }}
+                            </option>
+                        </select>
+                        <select
+                            v-model="pjlpFilterYear"
+                            @change="updatePjlpPeriodFilter"
+                            class="rounded-xl border-slate-300 dark:border-slate-700 dark:bg-slate-800 text-xs font-bold text-slate-800 dark:text-slate-200 focus:ring-blue-500 focus:border-blue-500 shadow-xs py-1.5 px-3 cursor-pointer"
+                        >
+                            <option v-for="y in availableYears" :key="y" :value="String(y)">
+                                {{ y }}
+                            </option>
+                        </select>
+                    </div>
                 </div>
 
                 <!-- Tabel Riwayat Absensi Bulanan -->
@@ -651,7 +500,7 @@ onUnmounted(() => {
                             <Clock class="w-4 h-4 text-blue-600" />
                             <span>Daftar Log Kehadiran Bulanan</span>
                         </h3>
-                        <span class="text-xs text-slate-400">Total: <strong>{{ attendances.data?.length || 0 }} hari kerja</strong></span>
+                        <span class="text-xs text-slate-400">Total: <strong>{{ attendances.total || 0 }} catatan bulan ini</strong></span>
                     </div>
 
                     <div class="hidden md:block overflow-x-auto">
@@ -899,15 +748,19 @@ onUnmounted(() => {
                         </div>
                     </div>
 
-                    <!-- Sudah Pulang -->
+                    <!-- Cuti / Sakit / Izin -->
                     <div class="bg-white p-4 rounded-xl border border-slate-200/80 shadow-xs flex items-center gap-3">
-                        <div class="w-10 h-10 rounded-xl bg-blue-50 text-blue-600 border border-blue-200 flex items-center justify-center flex-shrink-0">
-                            <LogOut class="w-5 h-5" />
+                        <div class="w-10 h-10 rounded-xl bg-amber-50 text-amber-600 border border-amber-200 flex items-center justify-center flex-shrink-0">
+                            <CalendarCheck class="w-5 h-5" />
                         </div>
-                        <div class="min-w-0">
-                            <div class="text-[11px] font-bold text-blue-700 uppercase tracking-wider">Sudah Pulang</div>
-                            <div class="text-xl font-black text-blue-700 leading-tight">
-                                {{ liveStats.hadir_pulang || 0 }}
+                        <div class="min-w-0 flex-1">
+                            <div class="text-[11px] font-bold text-amber-700 uppercase tracking-wider truncate">
+                                Cuti / Sakit / Izin
+                            </div>
+                            <div class="text-xs text-slate-800 font-semibold mt-0.5 space-y-0.5 leading-tight">
+                                <div>Sakit = <span class="font-mono font-bold text-slate-900">{{ liveStats.total_sakit ?? liveStats.sakit ?? 0 }}</span></div>
+                                <div>Izin = <span class="font-mono font-bold text-slate-900">{{ liveStats.total_izin ?? liveStats.izin ?? 0 }}</span></div>
+                                <div v-if="(liveStats.total_cuti || liveStats.cuti || 0) > 0">Cuti = <span class="font-mono font-bold text-slate-900">{{ liveStats.total_cuti ?? liveStats.cuti ?? 0 }}</span></div>
                             </div>
                         </div>
                     </div>
@@ -927,12 +780,6 @@ onUnmounted(() => {
                 </div>
 
                 <!-- Filter Bar -->
-                <p v-if="refreshError" role="alert" class="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">{{ refreshError }}</p>
-                <div class="rounded-lg border border-blue-100 bg-blue-50 p-3 text-sm text-blue-900">
-                    Data tanggal <strong>{{ formatIndonesianDate(props.filters?.tanggal) }}</strong> berasal dari absensi yang tersimpan.
-                    Scan kosong berarti belum ada scan tersimpan untuk tanggal tersebut. Untuk mengambil riwayat mesin, pilih Tarik Mesin dan periksa bulan/tahunnya.
-                    Pembaruan otomatis hanya memuat ulang data tersimpan.
-                </div>
                 <div class="bg-white p-4 rounded-xl border border-slate-200/80 shadow-xs flex flex-col md:flex-row md:items-center justify-between gap-4">
                     <div class="flex flex-wrap items-center gap-3">
                         <div class="flex items-center gap-2">
@@ -1084,10 +931,22 @@ onUnmounted(() => {
                                             <span>{{ row.keterangan }}</span>
                                         </span>
                                         <span
-                                            v-else-if="['SAKIT', 'CUTI', 'IZIN AWAL', 'IZIN AKHIR', 'IZIN PENUH'].includes(row.keterangan)"
+                                            v-else-if="row.keterangan?.includes('SAKIT')"
                                             class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold bg-amber-100 text-amber-800 border border-amber-300"
                                         >
                                             <span>{{ row.keterangan }}</span>
+                                        </span>
+                                        <span
+                                            v-else-if="row.keterangan?.includes('IZIN')"
+                                            class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold bg-sky-100 text-sky-800 border border-sky-300"
+                                        >
+                                            <span>{{ row.keterangan }}</span>
+                                        </span>
+                                        <span
+                                            v-else-if="row.keterangan === 'CUTI'"
+                                            class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold bg-purple-100 text-purple-800 border border-purple-300"
+                                        >
+                                            <span>CUTI</span>
                                         </span>
                                         <span
                                             v-else-if="row.keterangan === 'ALPA'"
@@ -1142,9 +1001,17 @@ onUnmounted(() => {
                                     class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-purple-100 text-purple-800 border border-purple-300 flex-shrink-0">
                                     <span>{{ row.keterangan }}</span>
                                 </span>
-                                <span v-else-if="['SAKIT', 'CUTI', 'IZIN AWAL', 'IZIN AKHIR', 'IZIN PENUH'].includes(row.keterangan)"
+                                <span v-else-if="row.keterangan?.includes('SAKIT')"
                                     class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800 border border-amber-300 flex-shrink-0">
                                     <span>{{ row.keterangan }}</span>
+                                </span>
+                                <span v-else-if="row.keterangan?.includes('IZIN')"
+                                    class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-sky-100 text-sky-800 border border-sky-300 flex-shrink-0">
+                                    <span>{{ row.keterangan }}</span>
+                                </span>
+                                <span v-else-if="row.keterangan === 'CUTI'"
+                                    class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-purple-100 text-purple-800 border border-purple-300 flex-shrink-0">
+                                    <span>CUTI</span>
                                 </span>
                                 <span v-else-if="row.keterangan === 'ALPA'"
                                     class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-rose-100 text-rose-800 border border-rose-300 flex-shrink-0">
@@ -1310,7 +1177,7 @@ onUnmounted(() => {
                             >
                                 <option value="all">Semua Tahun</option>
                                 <option v-for="yr in availableYears" :key="yr" :value="String(yr)">
-                                    Tahun {{ yr }}
+                                    {{ yr }}
                                 </option>
                             </select>
                         </div>

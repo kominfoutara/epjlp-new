@@ -343,6 +343,7 @@ class TemporaryUserAndRegistrationTest extends TestCase
             ->where('submission.registration_code', 'REG-20261104-TRACK1')
             ->where('submission.status', 'pending')
             ->where('submission.jabatan', 'PJLP')
+            ->missing('submission.username')
         );
 
         // 3. Lacak dengan kode yang salah

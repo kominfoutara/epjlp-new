@@ -6,7 +6,6 @@ use App\Http\Requests\StoreSeksiRequest;
 use App\Http\Requests\UpdateSeksiRequest;
 use App\Models\ActivityLog;
 use App\Models\Seksi;
-use App\Models\User;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Inertia\Inertia;
@@ -24,7 +23,7 @@ class SeksiController extends Controller
         $search = $request->input('search');
         $status = $request->input('status');
 
-        $query = Seksi::query();
+        $query = Seksi::query()->withCount('users');
 
         if ($search) {
             $query->where(function ($q) use ($search) {
@@ -41,36 +40,6 @@ class SeksiController extends Controller
         }
 
         $seksiList = $query->orderBy('nama')->paginate(15)->withQueryString();
-
-        // Legacy users store either a short name or a prefixed section name.
-        // Aggregate first so counting does not load individual employee records.
-        $sectionKey = fn (?string $name) => mb_strtolower(
-            trim((string) User::normalizeSeksi(trim((string) $name)))
-        );
-        $counts = [];
-        $groups = User::query()->whereNotNull('seksi')
-            ->select('seksi', 'role')->selectRaw('COUNT(*) as total')
-            ->groupBy('seksi', 'role')->get();
-
-        foreach ($groups as $group) {
-            $key = $sectionKey($group->seksi);
-            if ($key === '') {
-                continue;
-            }
-            $counts[$key] ??= ['total' => 0, 'pjlp' => 0];
-            $counts[$key]['total'] += (int) $group->total;
-            if ($group->role === 'PJLP') {
-                $counts[$key]['pjlp'] += (int) $group->total;
-            }
-        }
-
-        $seksiList->through(function ($seksi) use ($counts, $sectionKey) {
-            $count = $counts[$sectionKey($seksi->nama)] ?? ['total' => 0, 'pjlp' => 0];
-            $seksi->setAttribute('users_count', $count['total']);
-            $seksi->setAttribute('pjlp_count', $count['pjlp']);
-
-            return $seksi;
-        });
 
         return Inertia::render('Seksi/Index', [
             'seksiList' => $seksiList,

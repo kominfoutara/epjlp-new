@@ -218,7 +218,6 @@ class RegistrationController extends Controller
                 ->first([
                     'registration_code',
                     'nama_lengkap',
-                    'username',
                     'seksi',
                     'posisi_pekerjaan',
                     'jabatan',

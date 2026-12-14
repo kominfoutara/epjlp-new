@@ -25,6 +25,7 @@ return new class extends Migration
                 'IZIN AWAL',
                 'IZIN AKHIR',
                 'IZIN PENUH',
+                'IZIN',
                 'SAKIT',
                 'CUTI',
                 'ALPA',

@@ -16,7 +16,7 @@ class AttendanceCalculationService
         $schedule = Carbon::createFromTimeString($scheduleTime);
 
         if ($actual->greaterThan($schedule)) {
-            $diffInSeconds = $actual->diffInSeconds($schedule);
+            $diffInSeconds = $actual->diffInSeconds($schedule, true);
             return gmdate('H:i:s', $diffInSeconds);
         }
 
@@ -33,7 +33,7 @@ class AttendanceCalculationService
         $schedule = Carbon::createFromTimeString($scheduleTime);
 
         if ($actual->lessThan($schedule)) {
-            $diffInSeconds = $schedule->diffInSeconds($actual);
+            $diffInSeconds = $schedule->diffInSeconds($actual, true);
             return gmdate('H:i:s', $diffInSeconds);
         }
 
@@ -49,8 +49,8 @@ class AttendanceCalculationService
         $schedule = Carbon::createFromTimeString($scheduleOutTime);
 
         if ($actual->greaterThan($schedule)) {
-            $diffInSeconds = $actual->diffInSeconds($schedule);
-            return gmdate('H:i:s', $diffInSeconds);
+            $diffInSeconds = $actual->diffInSeconds($schedule, true);
+            return gmdate('H:i:s', min($diffInSeconds, 90 * 60));
         }
 
         return '00:00:00';

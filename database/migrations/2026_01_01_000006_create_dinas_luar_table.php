@@ -14,7 +14,7 @@ return new class extends Migration
         Schema::create('dinas_luar', function (Blueprint $table) {
             $table->id();
             $table->foreignId('user_id')->constrained('users')->onDelete('cascade');
-            $table->enum('tipe', ['DL AWAL', 'DL AKHIR', 'DL PENUH']);
+            $table->enum('tipe', ['DL AWAL', 'DL AKHIR', 'DL PENUH', 'SAKIT', 'IZIN']);
             $table->text('keterangan')->nullable();
             $table->enum('status_verifikasi', ['Menunggu', 'Disetujui', 'Ditolak'])->default('Menunggu');
             $table->foreignId('verified_by')->nullable()->constrained('users')->nullOnDelete();

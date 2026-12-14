@@ -4,8 +4,10 @@ namespace App\Http\Controllers;
 
 use App\Models\ActivityLog;
 use App\Models\Attendance;
+use App\Models\DinasLuar;
 use App\Models\User;
 use App\Services\Attendance\AttendanceService;
+use App\Services\Attendance\NationalHolidayService;
 use App\Services\Fingerprint\FingerprintSoapService;
 use Barryvdh\DomPDF\Facade\Pdf;
 use Carbon\Carbon;
@@ -26,7 +28,8 @@ class AttendanceController extends Controller
 {
     public function __construct(
         protected AttendanceService $attendanceService,
-        protected FingerprintSoapService $soapService
+        protected FingerprintSoapService $soapService,
+        protected NationalHolidayService $nationalHolidays
     ) {}
 
     /**
@@ -34,26 +37,42 @@ class AttendanceController extends Controller
      */
     public function index(Request $request): Response
     {
-        $request->validate([
-            'tanggal' => ['nullable', 'date_format:Y-m-d'],
-            'bulan' => ['nullable', 'date_format:Y-m'],
-        ]);
         $user = $request->user();
         $today = Carbon::today()->toDateString();
-        $date = $request->input('tanggal') ?: $today;
-        $month = $request->input('bulan') ?: Carbon::now()->format('Y-m');
+        $date = $request->input('tanggal', $today);
+        $month = $request->input('bulan', Carbon::now()->format('Y-m'));
         $seksiFilter = $request->input('seksi', ($user->isKasi() ? $user->seksi : null));
         $search = $request->input('search');
 
+        // Evaluasi kehadiran dan batas waktu jam 5 sore (Cutoff)
+        $this->attendanceService->evaluateCutoffAttendance($date);
+
         if ($user->isPjlp()) {
+            $request->validate(['bulan' => ['sometimes', 'date_format:Y-m']]);
+            $monthStart = Carbon::createFromFormat('!Y-m', $month)->startOfMonth();
+            $monthEnd = $monthStart->copy()->endOfMonth();
+            $requestsByDate = [];
+            $requests = DinasLuar::where('user_id', $user->id)
+                ->overlapsDates($monthStart->toDateString(), $monthEnd->toDateString())
+                ->whereIn('status_verifikasi', ['Menunggu', 'Disetujui'])
+                ->orderByRaw("CASE WHEN status_verifikasi = 'Disetujui' THEN 0 ELSE 1 END")
+                ->get();
+            foreach ($requests as $requestItem) {
+                for ($day = $requestItem->waktu->copy()->startOfDay(), $last = ($requestItem->tanggal_selesai ?? $requestItem->waktu)->copy()->startOfDay(); $day->lte($last) && $day->lte($monthEnd); $day->addDay()) {
+                    if ($day->gte($monthStart)) {
+                        $requestsByDate[$day->toDateString()] ??= $requestItem;
+                    }
+                }
+            }
             // Absensi pribadi PJLP untuk bulan terpilih (10 entri per halaman)
             $attendances = Attendance::where('pin', $user->pin)
-                ->where('tanggal', 'like', "{$month}%")
+                ->whereYear('tanggal', (int) substr($month, 0, 4))
+                ->whereMonth('tanggal', (int) substr($month, 5, 2))
                 ->orderBy('tanggal', 'desc')
                 ->paginate(10)
                 ->withQueryString();
 
-            $attendances->through(function ($att) use ($user) {
+            $attendances->through(function ($att) use ($user, $requestsByDate) {
                 $jamHadir = '-';
                 if ($att->absen_masuk && $att->absen_pulang) {
                     $tMasuk = strtotime($att->absen_masuk);
@@ -65,7 +84,7 @@ class AttendanceController extends Controller
 
                 return [
                     'id' => $att->id,
-                    'tanggal' => $att->tanggal,
+                    'tanggal' => $att->tanggal->toDateString(),
                     'jam_masuk' => $user->jam_masuk ?: '07:30:00',
                     'jam_pulang' => $user->jam_pulang ?: '16:00:00',
                     'absen_masuk' => $att->absen_masuk,
@@ -75,7 +94,7 @@ class AttendanceController extends Controller
                     'waktu_kompensasi' => $att->waktu_kompensasi,
                     'lembur' => $att->waktu_kompensasi,
                     'jam_hadir' => $jamHadir,
-                    'keterangan' => $att->keterangan ?? 'WFO',
+                    'keterangan' => $this->effectiveKeterangan($att, $requestsByDate[$att->tanggal->toDateString()] ?? null),
                 ];
             });
 
@@ -97,12 +116,25 @@ class AttendanceController extends Controller
         }
 
         // Tampilan Admin / Kasi / Kasudin
-        $usersQuery = User::pjlp()->active()->with(['attendances' => function ($q) use ($date) {
-            $q->where('tanggal', $date);
-        }]);
+        $usersQuery = User::pjlp()->active()->with([
+            'attendances' => function ($q) use ($date) {
+                $q->where('tanggal', $date);
+            },
+            'dinasLuar' => function ($q) use ($date) {
+                $q->coversDate($date)
+                  ->whereIn('status_verifikasi', ['Disetujui', 'Menunggu'])
+                  ->orderByRaw("CASE WHEN status_verifikasi = 'Disetujui' THEN 0 ELSE 1 END")
+                  ->latest('waktu');
+            }
+        ]);
 
         if ($seksiFilter) {
-            $usersQuery->where('seksi', $seksiFilter);
+            $cleanSeksi = trim(preg_replace('/^(seksi|subbagian)\s+/i', '', $seksiFilter));
+            $usersQuery->where(function ($q) use ($seksiFilter, $cleanSeksi) {
+                $q->where('seksi', $seksiFilter)
+                  ->orWhere('seksi', $cleanSeksi)
+                  ->orWhere('seksi', 'like', "%{$cleanSeksi}%");
+            });
         }
 
         if ($search) {
@@ -118,6 +150,7 @@ class AttendanceController extends Controller
         // Transformasi agar mudah ditampilkan di tabel & status realtime
         $list->through(function ($pjlp) {
             $att = $pjlp->attendances->first();
+            $dl = $pjlp->dinasLuar->first();
 
             $liveStatus = 'Belum Hadir';
             if ($att?->absen_pulang) {
@@ -126,6 +159,12 @@ class AttendanceController extends Controller
                 $liveStatus = 'Sedang Bekerja (WFO)';
             } elseif ($att?->keterangan && !in_array($att->keterangan, ['Belum Ada Data', 'WFO'])) {
                 $liveStatus = $att->keterangan;
+            } elseif ($dl) {
+                if ($dl->status_verifikasi === 'Menunggu') {
+                    $liveStatus = $dl->tipe . ' (Menunggu)';
+                } else {
+                    $liveStatus = $dl->tipe;
+                }
             }
 
             $jamHadir = '-';
@@ -146,7 +185,7 @@ class AttendanceController extends Controller
                 'jam_masuk' => $pjlp->jam_masuk ?: '07:30:00',
                 'jam_pulang' => $pjlp->jam_pulang ?: '16:00:00',
                 'attendance_id' => $att?->id,
-                'tanggal' => $att?->tanggal,
+                'tanggal' => $att?->tanggal?->toDateString(),
                 'absen_masuk' => $att?->absen_masuk,
                 'absen_pulang' => $att?->absen_pulang,
                 'terlambat' => $att?->terlambat,
@@ -154,7 +193,7 @@ class AttendanceController extends Controller
                 'waktu_kompensasi' => $att?->waktu_kompensasi,
                 'lembur' => $att?->waktu_kompensasi,
                 'jam_hadir' => $jamHadir,
-                'keterangan' => $att?->keterangan ?? $liveStatus,
+                'keterangan' => $this->effectiveKeterangan($att, $dl) ?? $liveStatus,
                 'live_status' => $liveStatus,
             ];
         });
@@ -174,7 +213,7 @@ class AttendanceController extends Controller
                 'search' => $search,
             ],
             'seksiList' => $seksiList,
-            'defaultFingerprintIp' => config('services.fingerprint.ip'),
+            'defaultFingerprintIp' => $this->soapService->getIp(),
         ]);
     }
 
@@ -183,12 +222,14 @@ class AttendanceController extends Controller
      */
     public function realtimeFeed(Request $request): JsonResponse
     {
-        $request->validate(['tanggal' => ['nullable', 'date_format:Y-m-d']]);
         $user = $request->user();
         $today = Carbon::today()->toDateString();
-        $date = $request->input('tanggal') ?: $today;
+        $date = $request->input('tanggal', $today);
         $seksiFilter = $request->input('seksi', ($user->isKasi() ? $user->seksi : null));
         $search = $request->input('search');
+
+        // Evaluasi kehadiran dan batas waktu jam 5 sore (Cutoff)
+        $this->attendanceService->evaluateCutoffAttendance($date);
 
         $serverTime = Carbon::now()->format('H:i:s');
 
@@ -207,12 +248,25 @@ class AttendanceController extends Controller
             ]);
         }
 
-        $usersQuery = User::pjlp()->active()->with(['attendances' => function ($q) use ($date) {
-            $q->where('tanggal', $date);
-        }]);
+        $usersQuery = User::pjlp()->active()->with([
+            'attendances' => function ($q) use ($date) {
+                $q->where('tanggal', $date);
+            },
+            'dinasLuar' => function ($q) use ($date) {
+                $q->coversDate($date)
+                  ->whereIn('status_verifikasi', ['Disetujui', 'Menunggu'])
+                  ->orderByRaw("CASE WHEN status_verifikasi = 'Disetujui' THEN 0 ELSE 1 END")
+                  ->latest('waktu');
+            }
+        ]);
 
         if ($seksiFilter) {
-            $usersQuery->where('seksi', $seksiFilter);
+            $cleanSeksi = trim(preg_replace('/^(seksi|subbagian)\s+/i', '', $seksiFilter));
+            $usersQuery->where(function ($q) use ($seksiFilter, $cleanSeksi) {
+                $q->where('seksi', $seksiFilter)
+                  ->orWhere('seksi', $cleanSeksi)
+                  ->orWhere('seksi', 'like', "%{$cleanSeksi}%");
+            });
         }
 
         if ($search) {
@@ -227,6 +281,7 @@ class AttendanceController extends Controller
 
         $list->through(function ($pjlp) {
             $att = $pjlp->attendances->first();
+            $dl = $pjlp->dinasLuar->first();
 
             $liveStatus = 'Belum Hadir';
             if ($att?->absen_pulang) {
@@ -235,6 +290,12 @@ class AttendanceController extends Controller
                 $liveStatus = 'Sedang Bekerja (WFO)';
             } elseif ($att?->keterangan && !in_array($att->keterangan, ['Belum Ada Data', 'WFO'])) {
                 $liveStatus = $att->keterangan;
+            } elseif ($dl) {
+                if ($dl->status_verifikasi === 'Menunggu') {
+                    $liveStatus = $dl->tipe . ' (Menunggu)';
+                } else {
+                    $liveStatus = $dl->tipe;
+                }
             }
 
             $jamHadir = '-';
@@ -255,7 +316,7 @@ class AttendanceController extends Controller
                 'jam_masuk' => $pjlp->jam_masuk ?: '07:30:00',
                 'jam_pulang' => $pjlp->jam_pulang ?: '16:00:00',
                 'attendance_id' => $att?->id,
-                'tanggal' => $att?->tanggal,
+                'tanggal' => $att?->tanggal?->toDateString(),
                 'absen_masuk' => $att?->absen_masuk,
                 'absen_pulang' => $att?->absen_pulang,
                 'terlambat' => $att?->terlambat,
@@ -263,7 +324,7 @@ class AttendanceController extends Controller
                 'waktu_kompensasi' => $att?->waktu_kompensasi,
                 'lembur' => $att?->waktu_kompensasi,
                 'jam_hadir' => $jamHadir,
-                'keterangan' => $att?->keterangan ?? $liveStatus,
+                'keterangan' => $this->effectiveKeterangan($att, $dl) ?? $liveStatus,
                 'live_status' => $liveStatus,
             ];
         });
@@ -309,7 +370,7 @@ class AttendanceController extends Controller
         if (empty($attendance->absen_masuk)) {
             $attendance->absen_masuk = $currentTime;
             $attendance->terlambat = $this->attendanceService->getCalculator()->calculateLate($currentTime, $scheduledIn);
-            if (empty($attendance->keterangan)) {
+            if (empty($attendance->keterangan) || in_array($attendance->keterangan, ['ALPA', 'Belum Ada Data', 'DL DITOLAK'], true)) {
                 $attendance->keterangan = 'WFO';
             }
             $attendance->save();
@@ -350,24 +411,51 @@ class AttendanceController extends Controller
     public function recap(Request $request): Response
     {
         $user = $request->user();
-        $monthYear = $request->input('periode', Carbon::now()->format('Y-m'));
-        $seksi = $request->input('seksi', ($user->isKasi() ? $user->seksi : null));
-        $userId = $user->isPjlp() ? $user->id : $request->input('user_id');
+        abort_if($user->isTemporary(), 403);
+        abort_if($user->isKasi() && ! $user->seksi, 403);
+        $filters = $request->validate(['periode' => ['sometimes', 'date_format:Y-m'], 'seksi' => ['nullable', 'string', 'max:100'], 'user_id' => ['nullable', 'integer', 'min:1']]);
+        $monthYear = $filters['periode'] ?? Carbon::now()->format('Y-m');
+        $seksi = $user->isKasi() ? $user->seksi : ($filters['seksi'] ?? null);
+        $userId = $user->isPjlp() ? $user->id : ($filters['user_id'] ?? null);
 
-        $recap = $this->attendanceService->getMonthlyRecap($monthYear, $userId, $seksi);
-
-        $seksiList = User::whereNotNull('seksi')->distinct()->pluck('seksi');
+        $recap = null;
+        $people = null;
+        $loadRecap = function () use (&$recap, $monthYear, $userId, $seksi) {
+            return $recap ??= $this->attendanceService->getMonthlyRecap($monthYear, $userId, $seksi);
+        };
+        $loadPeople = function () use (&$people, $user) {
+            return $people ??= User::pjlp()->active()->when($user->isKasi(), fn ($q) => $q->seksi($user->seksi))->orderBy('nama_lengkap')->get(['id', 'nama_lengkap', 'pin']);
+        };
 
         return Inertia::render('Attendance/Recap', [
-            'recap' => $recap,
+            'recap' => fn () => $loadRecap(),
+            'calculations' => fn () => $loadRecap()->mapWithKeys(fn ($row) => [$row['user_id'] => $this->attendanceService->getMonthlyCalculation($monthYear, $loadPeople()->firstWhere('id', $row['user_id']))]),
+            'people' => fn () => $loadPeople(),
+            'holidayCalendar' => fn () => $this->nationalHolidays->forYear((int) substr($monthYear, 0, 4)),
             'filters' => [
                 'periode' => $monthYear,
                 'seksi' => $seksi,
+                'user_id' => $userId,
             ],
-            'seksiList' => $seksiList,
+            'seksiList' => fn () => User::pjlp()->active()->whereNotNull('seksi')->distinct()->pluck('seksi'),
             'isPjlp' => $user->isPjlp(),
             'defaultFingerprintIp' => $this->soapService->getIp(),
         ]);
+    }
+
+    public function pullNationalHolidays(Request $request): RedirectResponse
+    {
+        $user = $request->user();
+        abort_unless($user->isSuperadmin() || $user->isKasi() || $user->isKasudin(), 403);
+        $validated = $request->validate(['year' => ['required', 'integer', 'between:2000,2100']]);
+        try {
+            $calendar = $this->nationalHolidays->pull((int) $validated['year']);
+        } catch (\Throwable $exception) {
+            report($exception);
+            return back()->with('error', $exception->getMessage());
+        }
+
+        return back()->with('success', 'Berhasil menarik ' . count($calendar['dates']) . ' hari libur nasional tahun ' . $calendar['year'] . '.');
     }
 
     /**
@@ -376,8 +464,8 @@ class AttendanceController extends Controller
     public function sync(Request $request): RedirectResponse
     {
         $user = $request->user();
-        if (!$user->isSuperadmin() && !$user->isKasi()) {
-            abort(403, 'Akses ditolak: Hanya Superadmin dan Kasi yang dapat melakukan sinkronisasi mesin absensi.');
+        if ($user->isPjlp() || $user->isTemporary()) {
+            abort(403, 'Akses ditolak: Hanya Admin, Kasi, dan Kasudin yang dapat melakukan sinkronisasi mesin absensi.');
         }
 
         $validated = $request->validate([
@@ -385,10 +473,9 @@ class AttendanceController extends Controller
             'bulan' => ['nullable', 'string'],
             'tahun' => ['nullable', 'string'],
             'periode' => ['nullable', 'string'],
-            'tanggal' => ['nullable', 'date_format:Y-m-d'],
         ]);
 
-        $ip = !empty($validated['ip']) ? $validated['ip'] : null;
+        $ip = !empty($validated['ip']) ? trim((string) $validated['ip']) : null;
         $bulan = $validated['bulan'] ?? null;
         $tahun = $validated['tahun'] ?? null;
 
@@ -423,11 +510,9 @@ class AttendanceController extends Controller
 
                 // Jika diakses dari halaman Absensi Harian, cari tanggal yang memiliki data di bulan tersebut
                 if (str_contains($request->header('referer', ''), '/absensi')) {
-                    $selectedDate = $validated['tanggal'] ?? null;
-                    $foundDate = Attendance::where('tanggal', 'like', "{$targetPeriode}%")->max('tanggal');
-                    $targetDate = $selectedDate && str_starts_with($selectedDate, $targetPeriode . '-')
-                        ? $selectedDate
-                        : ($foundDate ?: sprintf('%04d-%02d-01', (int) $tahun, (int) $monthNum));
+                    $foundDate = Attendance::whereYear('tanggal', (int) substr($targetPeriode, 0, 4))
+                        ->whereMonth('tanggal', (int) substr($targetPeriode, 5, 2))->max('tanggal');
+                    $targetDate = $foundDate ?: sprintf('%04d-%02d-01', (int) $tahun, (int) $monthNum);
                     return redirect()->route('attendance.index', ['tanggal' => $targetDate])
                         ->with('success', $result['message'] . " (Menampilkan data tanggal {$targetDate})");
                 }
@@ -442,21 +527,30 @@ class AttendanceController extends Controller
     /**
      * Tes koneksi SOAP ke mesin fingerprint.
      */
-    public function testConnection(Request $request)
+    public function testConnection(Request $request): JsonResponse
     {
         $user = $request->user();
-        if (!$user->isSuperadmin() && !$user->isKasi()) {
-            abort(403, 'Akses ditolak: Hanya Superadmin dan Kasi yang dapat menguji koneksi mesin absensi.');
+        if ($user->isPjlp() || $user->isTemporary()) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Akses ditolak: Hanya Admin, Kasi, dan Kasudin yang dapat menguji koneksi mesin absensi.',
+            ], 403);
         }
 
         $validated = $request->validate([
-            'ip' => ['nullable', 'ip'],
+            'ip' => ['nullable', 'string'],
         ]);
 
-        $ip = $validated['ip'] ?? null;
-        $result = $this->soapService->testConnection($ip);
-
-        return response()->json($result);
+        $ip = !empty($validated['ip']) ? trim((string) $validated['ip']) : null;
+        try {
+            $result = $this->soapService->testConnection($ip);
+            return response()->json($result);
+        } catch (\Throwable $e) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Error saat menguji koneksi: ' . $e->getMessage(),
+            ], 500);
+        }
     }
 
     /**
@@ -474,7 +568,7 @@ class AttendanceController extends Controller
         }
 
         $validated = $request->validate([
-            'keterangan' => 'required|string|in:WFO,DL AWAL,DL AKHIR,DL PENUH,SAKIT,CUTI,IZIN AWAL,IZIN AKHIR,IZIN PENUH,ALPA',
+            'keterangan' => 'required|string|in:WFO,DL AWAL,DL AKHIR,DL PENUH,SAKIT,CUTI,IZIN,IZIN AWAL,IZIN AKHIR,IZIN PENUH,ALPA',
         ]);
 
         $attendance->update([
@@ -495,9 +589,12 @@ class AttendanceController extends Controller
         $seksiFilter = $request->input('seksi', ($user->isKasi() ? $user->seksi : null));
         $search = $request->input('search');
 
-        $usersQuery = User::pjlp()->active()->with(['attendances' => function ($q) use ($date) {
-            $q->where('tanggal', $date);
-        }]);
+        $usersQuery = User::pjlp()->active()->with([
+            'attendances' => fn ($q) => $q->where('tanggal', $date),
+            'dinasLuar' => fn ($q) => $q->coversDate($date)
+                ->whereIn('status_verifikasi', ['Disetujui', 'Menunggu'])
+                ->orderByRaw("CASE WHEN status_verifikasi = 'Disetujui' THEN 0 ELSE 1 END"),
+        ]);
 
         if ($user->isKasi() && $user->seksi) {
             $usersQuery->where('seksi', $user->seksi);
@@ -577,7 +674,7 @@ class AttendanceController extends Controller
             $sheet->setCellValue('H' . $rowNum, (!empty($att?->terlambat) && $att->terlambat !== '00:00:00') ? $att->terlambat : '-');
             $sheet->setCellValue('I' . $rowNum, (!empty($att?->pulang_cepat) && $att->pulang_cepat !== '00:00:00') ? $att->pulang_cepat : '-');
             $sheet->setCellValue('J' . $rowNum, (!empty($att?->waktu_kompensasi) && $att->waktu_kompensasi !== '00:00:00') ? $att->waktu_kompensasi : '-');
-            $sheet->setCellValue('K' . $rowNum, $att?->keterangan ?: $liveStatus);
+            $sheet->setCellValue('K' . $rowNum, $this->effectiveKeterangan($att, $pjlp->dinasLuar->first()) ?? $liveStatus);
 
             $sheet->getStyle('A' . $rowNum)->getAlignment()->setHorizontal(Alignment::HORIZONTAL_CENTER);
             $sheet->getStyle('B' . $rowNum)->getAlignment()->setHorizontal(Alignment::HORIZONTAL_CENTER);
@@ -614,9 +711,12 @@ class AttendanceController extends Controller
         $seksiFilter = $request->input('seksi', ($user->isKasi() ? $user->seksi : null));
         $search = $request->input('search');
 
-        $usersQuery = User::pjlp()->active()->with(['attendances' => function ($q) use ($date) {
-            $q->where('tanggal', $date);
-        }]);
+        $usersQuery = User::pjlp()->active()->with([
+            'attendances' => fn ($q) => $q->where('tanggal', $date),
+            'dinasLuar' => fn ($q) => $q->coversDate($date)
+                ->whereIn('status_verifikasi', ['Disetujui', 'Menunggu'])
+                ->orderByRaw("CASE WHEN status_verifikasi = 'Disetujui' THEN 0 ELSE 1 END"),
+        ]);
 
         if ($user->isKasi() && $user->seksi) {
             $usersQuery->where('seksi', $user->seksi);
@@ -652,7 +752,7 @@ class AttendanceController extends Controller
                 'absen_masuk' => $att?->absen_masuk,
                 'absen_pulang' => $att?->absen_pulang,
                 'terlambat' => $att?->terlambat,
-                'keterangan' => $att?->keterangan,
+                'keterangan' => $this->effectiveKeterangan($att, $pjlp->dinasLuar->first()),
                 'live_status' => $liveStatus,
             ];
         });
@@ -674,9 +774,12 @@ class AttendanceController extends Controller
     public function exportRecapExcel(Request $request): StreamedResponse
     {
         $user = $request->user();
-        $monthYear = $request->input('periode', Carbon::now()->format('Y-m'));
-        $seksi = $request->input('seksi', ($user->isKasi() ? $user->seksi : null));
-        $userId = $user->isPjlp() ? $user->id : $request->input('user_id');
+        abort_if($user->isTemporary(), 403);
+        abort_if($user->isKasi() && ! $user->seksi, 403);
+        $filters = $request->validate(['periode' => ['sometimes', 'date_format:Y-m'], 'seksi' => ['nullable', 'string', 'max:100'], 'user_id' => ['nullable', 'integer', 'min:1']]);
+        $monthYear = $filters['periode'] ?? Carbon::now()->format('Y-m');
+        $seksi = $user->isKasi() ? $user->seksi : ($filters['seksi'] ?? null);
+        $userId = $user->isPjlp() ? $user->id : ($filters['user_id'] ?? null);
 
         $recap = $this->attendanceService->getMonthlyRecap($monthYear, $userId, $seksi);
 
@@ -792,14 +895,19 @@ class AttendanceController extends Controller
     public function exportRecapPdf(Request $request)
     {
         $user = $request->user();
-        $monthYear = $request->input('periode', Carbon::now()->format('Y-m'));
-        $seksi = $request->input('seksi', ($user->isKasi() ? $user->seksi : null));
-        $userId = $user->isPjlp() ? $user->id : $request->input('user_id');
+        abort_if($user->isTemporary(), 403);
+        abort_if($user->isKasi() && ! $user->seksi, 403);
+        $filters = $request->validate(['periode' => ['sometimes', 'date_format:Y-m'], 'seksi' => ['nullable', 'string', 'max:100'], 'user_id' => ['nullable', 'integer', 'min:1']]);
+        $monthYear = $filters['periode'] ?? Carbon::now()->format('Y-m');
+        $seksi = $user->isKasi() ? $user->seksi : ($filters['seksi'] ?? null);
+        $userId = $user->isPjlp() ? $user->id : ($filters['user_id'] ?? null);
 
         $recap = $this->attendanceService->getMonthlyRecap($monthYear, $userId, $seksi);
+        $calculations = $recap->mapWithKeys(fn ($row) => [$row['user_id'] => $this->attendanceService->getMonthlyCalculation($monthYear, User::findOrFail($row['user_id']))]);
 
         $pdf = Pdf::loadView('pdf.attendance_recap', [
             'recap' => $recap,
+            'calculations' => $calculations,
             'periode' => $monthYear,
             'periodeIndo' => $this->formatIndoPeriod($monthYear),
             'seksiLabel' => $seksi ?: 'Seluruh Seksi',
@@ -822,6 +930,25 @@ class AttendanceController extends Controller
         $m = (int) date('n', $time);
         $y = date('Y', $time);
         return "{$d} {$months[$m]} {$y}";
+    }
+
+    private function effectiveKeterangan(?Attendance $attendance, ?DinasLuar $request): ?string
+    {
+        if ($request?->status_verifikasi === 'Disetujui') {
+            return $request->tipe;
+        }
+
+        $hasScan = (bool) ($attendance?->absen_masuk || $attendance?->absen_pulang);
+        $status = $attendance?->keterangan;
+        if ($hasScan && (!$status || in_array($status, ['ALPA', 'Belum Ada Data', 'DL DITOLAK'], true))) {
+            return 'WFO';
+        }
+        if (!$hasScan && $request?->status_verifikasi === 'Menunggu'
+            && (!$status || in_array($status, ['WFO', 'ALPA', 'Belum Ada Data', 'DL DITOLAK'], true))) {
+            return $request->tipe . ' (Menunggu)';
+        }
+
+        return $status;
     }
 
     protected function formatIndoPeriod(string $period): string

@@ -60,12 +60,30 @@ const userSubtitle = computed(() => {
     return 'Administrator - Sudin Kominfotik';
 });
 
-// Reminder / Pending count from props if available
-const pendingCount = computed(() => {
-    return page.props.kpiStats?.menunggu || page.props.pendingActivitiesCount || 0;
+// Hitungan antrean diperbarui dari props halaman dan saat panel notifikasi dibuka.
+const dynamicPendingActivitiesCount = ref(page.props.pendingActivitiesCount ?? page.props.kpiStats?.menunggu ?? 0);
+const dynamicPendingDinasLuarCount = ref(page.props.pendingDinasLuarCount ?? 0);
+
+watch(() => page.props.pendingActivitiesCount, (newVal) => {
+    if (newVal !== undefined && newVal !== null) {
+        dynamicPendingActivitiesCount.value = newVal;
+    }
+});
+watch(() => page.props.pendingDinasLuarCount, (newVal) => {
+    if (newVal !== undefined && newVal !== null) {
+        dynamicPendingDinasLuarCount.value = newVal;
+    }
 });
 
-// Laporan Kendala active count (reactive from props + realtime polling)
+const pendingCount = computed(() => {
+    return dynamicPendingActivitiesCount.value ?? page.props.kpiStats?.menunggu ?? page.props.pendingActivitiesCount ?? 0;
+});
+
+const pendingDinasLuarCount = computed(() => {
+    return dynamicPendingDinasLuarCount.value ?? page.props.pendingDinasLuarCount ?? 0;
+});
+
+// Hitungan kendala mengikuti props halaman dan pembaruan panel notifikasi.
 const dynamicPendingIssuesCount = ref(page.props.pendingIssuesCount || 0);
 
 watch(() => page.props.pendingIssuesCount, (newVal) => {
@@ -78,16 +96,75 @@ const pendingIssuesCount = computed(() => {
     return dynamicPendingIssuesCount.value ?? page.props.pendingIssuesCount ?? 0;
 });
 
-// Real-time Notifications state
+// Notifikasi dimuat saat layout dibuka atau atas tindakan pengguna.
 const unreadNotificationCount = ref(0);
 const recentNotifications = ref([]);
 const showNotificationDropdown = ref(false);
+const notificationError = ref('');
 const toastNotification = ref(null);
 const lastKnownNotificationId = ref(null);
 const notificationDropdownRef = ref(null);
-let pollingInterval = null;
+const notificationRequestPending = ref(false);
+const pageRefreshPending = ref(false);
+const pageRefreshError = ref('');
+const lastPageRefreshAt = ref(null);
+const lastPageRefreshLabel = computed(() => lastPageRefreshAt.value
+    ? new Intl.DateTimeFormat('id-ID', {
+        timeZone: 'Asia/Jakarta', day: '2-digit', month: 'short', year: 'numeric',
+        hour: '2-digit', minute: '2-digit', hour12: false,
+    }).format(lastPageRefreshAt.value) + ' WIB'
+    : 'Memuat data...');
+watch(() => page.url, () => { lastPageRefreshAt.value = new Date(); });
 let toastTimeout = null;
-let handleVisibilityChange = null;
+
+const refreshProps = {
+    'Attendance/Recap': ['recap', 'calculations'],
+    'IssueReports/Index': ['reports', 'stats'],
+    'Activity/Index': ['activities', 'stats'],
+    'Activity/PjlpList': ['pjlpUsers'],
+    'Activity/RekapAktivitas': ['activities', 'stats'],
+    'DinasLuar/Index': ['list'],
+    'Users/Index': ['users'],
+    'Reminder/Index': [
+        'dataAktivitasSudahValidasi', 'dataAktivitasBelumValidasi', 'dataAstik', 'dataKip',
+        'dataId', 'dataTu', 'dataAstikBelum', 'dataKipBelum', 'dataIdBelum', 'dataTuBelum',
+        'reminderList', 'holidayDates', 'holidayPulledAt', 'leaveRequests',
+    ],
+};
+
+const dashboardRefreshProps = () => {
+    const role = page.props.role;
+    if (role === 'Superadmin') return ['superadminData'];
+    if (role === 'PJLP') return ['activityStats', 'pjlpMonthlyStats', 'attendanceStats', 'recentActivities', 'recentDinasLuar', 'todayAttendance', 'pendingDinasLuarCount'];
+    return ['kpiStats', 'seksiActivityStats', 'monthlyStats', 'todayStats', 'activities', 'pendingDinasLuar', 'pendingDinasLuarCount', 'totalPjlp', 'systemStatus', 'seksiCategoryTrends', 'categoryDistribution', 'topCategories', 'validationStats', 'topSeksi'];
+};
+
+const refreshCurrentPage = async () => {
+    if (pageRefreshPending.value) return;
+    pageRefreshPending.value = true;
+    pageRefreshError.value = '';
+
+    const request = { handled: false, promise: null };
+    window.dispatchEvent(new CustomEvent('app-refresh-page', { detail: request }));
+    const only = page.component === 'Dashboard' ? dashboardRefreshProps() : refreshProps[page.component];
+    const pageRequest = request.handled
+        ? request.promise
+        : new Promise((resolve, reject) => router.reload({
+            ...(only ? { only } : {}),
+            preserveScroll: true,
+            preserveState: true,
+            onSuccess: resolve,
+            onError: reject,
+        }));
+
+    const results = await Promise.allSettled([pageRequest, fetchNotifications(false)]);
+    if (results[0].status === 'rejected') {
+        pageRefreshError.value = 'Gagal memperbarui halaman. Coba lagi.';
+    } else {
+        lastPageRefreshAt.value = new Date();
+    }
+    pageRefreshPending.value = false;
+};
 
 // Audio notification chime (Web Audio API - no static asset dependency)
 const playNotificationSound = () => {
@@ -112,17 +189,26 @@ const playNotificationSound = () => {
 };
 
 const fetchNotifications = async (initial = false) => {
-    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
-        return; // Pause when tab is not active to conserve bandwidth
-    }
+    if (notificationRequestPending.value) return;
+    notificationRequestPending.value = true;
+    notificationError.value = '';
     try {
         const response = await axios.get(route('notifications.unread'));
         const newUnread = response.data.unread_count || 0;
         const latest = response.data.latest || [];
         const pendingIssues = response.data.pending_issues_count;
-
         if (pendingIssues !== undefined && pendingIssues !== null) {
             dynamicPendingIssuesCount.value = pendingIssues;
+        }
+
+        const pendingActivities = response.data.pending_activities_count;
+        if (pendingActivities !== undefined && pendingActivities !== null) {
+            dynamicPendingActivitiesCount.value = pendingActivities;
+        }
+
+        const pendingDinasLuar = response.data.pending_dinas_luar_count;
+        if (pendingDinasLuar !== undefined && pendingDinasLuar !== null) {
+            dynamicPendingDinasLuarCount.value = pendingDinasLuar;
         }
 
         const newest = latest.length > 0 ? latest[0] : null;
@@ -152,7 +238,9 @@ const fetchNotifications = async (initial = false) => {
         unreadNotificationCount.value = newUnread;
         recentNotifications.value = latest;
     } catch (e) {
-        // Silently catch network errors during polling
+        notificationError.value = 'Gagal memuat notifikasi. Coba perbarui.';
+    } finally {
+        notificationRequestPending.value = false;
     }
 };
 
@@ -167,7 +255,7 @@ const showToast = (notif) => {
 const toggleNotificationDropdown = () => {
     showNotificationDropdown.value = !showNotificationDropdown.value;
     if (showNotificationDropdown.value) {
-        fetchNotifications(true);
+        fetchNotifications(false);
     }
 };
 
@@ -193,7 +281,10 @@ const handleNotificationClick = async (notif) => {
             if (unreadNotificationCount.value > 0) {
                 unreadNotificationCount.value--;
             }
-        } catch (e) {}
+        } catch (e) {
+            notificationError.value = 'Gagal menandai notifikasi sebagai dibaca. Coba lagi.';
+            return;
+        }
     }
     showNotificationDropdown.value = false;
     const targetUrl = notif.url || notif.link;
@@ -207,7 +298,9 @@ const markAllNotificationsRead = async () => {
         await axios.post(route('notifications.mark-all-read'));
         unreadNotificationCount.value = 0;
         recentNotifications.value.forEach(n => n.is_read = true);
-    } catch (e) {}
+    } catch (e) {
+        notificationError.value = 'Gagal menandai semua notifikasi sebagai dibaca. Coba lagi.';
+    }
 };
 
 const formatTimeAgo = (dateStr) => {
@@ -266,19 +359,8 @@ watch(() => page.props.flash?.error, (newVal) => {
 }, { immediate: true });
 
 onMounted(() => {
+    lastPageRefreshAt.value = new Date();
     fetchNotifications(true);
-    // Realtime polling every 4 seconds for instant responsiveness
-    pollingInterval = setInterval(() => {
-        fetchNotifications(false);
-    }, 4000);
-
-    // Immediately fetch notifications when user returns to this tab
-    handleVisibilityChange = () => {
-        if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
-            fetchNotifications(false);
-        }
-    };
-    document.addEventListener('visibilitychange', handleVisibilityChange);
 
     // Close notification dropdown when clicking anywhere outside or pressing Esc
     document.addEventListener('pointerdown', handleClickOutsideNotification);
@@ -286,10 +368,6 @@ onMounted(() => {
 });
 
 onUnmounted(() => {
-    if (pollingInterval) clearInterval(pollingInterval);
-    if (handleVisibilityChange) {
-        document.removeEventListener('visibilitychange', handleVisibilityChange);
-    }
     document.removeEventListener('pointerdown', handleClickOutsideNotification);
     document.removeEventListener('keydown', handleKeyDownNotification);
     if (toastTimeout) clearTimeout(toastTimeout);
@@ -344,28 +422,38 @@ onUnmounted(() => {
 
                         <!-- Validasi Aktivitas (Kasi, Kasudin, Superadmin) -->
                         <Link v-if="isKasiOrAdmin" :href="route('activity.index')"
-                            class="flex items-center gap-3 px-3 py-2 rounded-lg text-xs font-medium transition group"
+                            class="flex items-center justify-between px-3 py-2 rounded-lg text-xs font-medium transition group"
                             :class="isActivityValidationActive
                                 ? 'bg-slate-100 text-slate-900 font-semibold border border-slate-200/90 shadow-xs'
                                 : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100/70'">
-                            <!-- Clipboard Check Icon -->
-                            <svg class="w-4 h-4 flex-shrink-0 transition" :class="isActivityValidationActive ? 'text-slate-900' : 'text-slate-400 group-hover:text-slate-600'" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-6 9l2 2 4-4" />
-                            </svg>
-                            <span>{{ isSuperadmin ? 'Rekap Aktivitas' : 'Validasi Aktivitas' }}</span>
+                            <div class="flex items-center gap-3">
+                                <!-- Clipboard Check Icon -->
+                                <svg class="w-4 h-4 flex-shrink-0 transition" :class="isActivityValidationActive ? 'text-slate-900' : 'text-slate-400 group-hover:text-slate-600'" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-6 9l2 2 4-4" />
+                                </svg>
+                                <span>{{ isSuperadmin ? 'Rekap Aktivitas' : 'Validasi Aktivitas' }}</span>
+                            </div>
+                            <span v-if="pendingCount > 0" class="px-1.5 py-0.5 text-[10px] font-mono font-semibold rounded bg-amber-50 text-amber-700 border border-amber-200">
+                                {{ pendingCount }}
+                            </span>
                         </Link>
 
                         <!-- Aktivitas Harian (PJLP & Kasi) -->
                         <Link v-if="isPjlp || isKasi" :href="isKasi ? route('activity.my') : route('activity.index')"
-                            class="flex items-center gap-3 px-3 py-2 rounded-lg text-xs font-medium transition group"
+                            class="flex items-center justify-between px-3 py-2 rounded-lg text-xs font-medium transition group"
                             :class="isMyActivityActive
                                 ? 'bg-slate-100 text-slate-900 font-semibold border border-slate-200/90 shadow-xs'
                                 : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100/70'">
-                            <!-- Document / Pencil Note Icon -->
-                            <svg class="w-4 h-4 flex-shrink-0 transition" :class="isMyActivityActive ? 'text-slate-900' : 'text-slate-400 group-hover:text-slate-600'" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" />
-                            </svg>
-                            <span>Aktivitas Harian</span>
+                            <div class="flex items-center gap-3">
+                                <!-- Document / Pencil Note Icon -->
+                                <svg class="w-4 h-4 flex-shrink-0 transition" :class="isMyActivityActive ? 'text-slate-900' : 'text-slate-400 group-hover:text-slate-600'" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" />
+                                </svg>
+                                <span>Aktivitas Harian</span>
+                            </div>
+                            <span v-if="isPjlp && pendingCount > 0" class="px-1.5 py-0.5 text-[10px] font-mono font-semibold rounded bg-amber-50 text-amber-700 border border-amber-200" title="Aktivitas menunggu validasi">
+                                {{ pendingCount }}
+                            </span>
                         </Link>
 
                         <!-- Absensi -->
@@ -394,34 +482,32 @@ onUnmounted(() => {
 
                         <!-- Dinas Luar -->
                         <Link :href="route('dinas-luar.index')"
-                            class="flex items-center gap-3 px-3 py-2 rounded-lg text-xs font-medium transition group"
+                            class="flex items-center justify-between px-3 py-2 rounded-lg text-xs font-medium transition group"
                             :class="route().current('dinas-luar.*')
                                 ? 'bg-slate-100 text-slate-900 font-semibold border border-slate-200/90 shadow-xs'
                                 : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100/70'">
-                            <svg class="w-4 h-4 flex-shrink-0 transition" :class="route().current('dinas-luar.*') ? 'text-slate-900' : 'text-slate-400 group-hover:text-slate-600'" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17.657 16.657L13.414 20.9a1.998 1.998 0 01-2.827 0l-4.244-4.243a8 8 0 1111.314 0z" />
-                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 11a3 3 0 11-6 0 3 3 0 016 0z" />
-                            </svg>
-                            <span>Dinas Luar (DL)</span>
+                            <div class="flex items-center gap-3">
+                                <svg class="w-4 h-4 flex-shrink-0 transition" :class="route().current('dinas-luar.*') ? 'text-slate-900' : 'text-slate-400 group-hover:text-slate-600'" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17.657 16.657L13.414 20.9a1.998 1.998 0 01-2.827 0l-4.244-4.243a8 8 0 1111.314 0z" />
+                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 11a3 3 0 11-6 0 3 3 0 016 0z" />
+                                </svg>
+                                <span>Dinas Luar (DL)</span>
+                            </div>
+                            <span v-if="pendingDinasLuarCount > 0" class="px-1.5 py-0.5 text-[10px] font-mono font-semibold rounded bg-amber-50 text-amber-700 border border-amber-200">
+                                {{ pendingDinasLuarCount }}
+                            </span>
                         </Link>
 
                         <!-- Reminder -->
-                        <Link v-if="isKasiOrAdmin" :href="route('activity-download.index')"
-                            class="flex items-center gap-3 px-3 py-2 rounded-lg text-xs font-medium transition"
-                            :class="route().current('activity-download.*') ? 'bg-slate-100 text-slate-900 font-semibold border border-slate-200' : 'text-slate-600 hover:bg-slate-100/70'">
-                            <span>Tarik Data Aktivitas PJLP</span>
-                        </Link>
-                        <Link v-if="isPjlp || isKasiOrAdmin" :href="route('reminder.index')"
-                            class="flex items-center justify-between px-3 py-2 rounded-lg text-xs font-medium transition group"
-                            :class="route().current('reminder.index')
+                        <Link :href="route('reminder.index')"
+                            class="flex items-center gap-3 px-3 py-2 rounded-lg text-xs font-medium transition group"
+                            :class="route().current('reminder.*')
                                 ? 'bg-slate-100 text-slate-900 font-semibold border border-slate-200/90 shadow-xs'
                                 : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100/70'">
-                            <div class="flex items-center gap-3">
-                                <svg class="w-4 h-4 flex-shrink-0 text-slate-400 group-hover:text-slate-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 17h5l-1.405-1.405A2.032 2.032 0 0118 14.158V11a6.002 6.002 0 00-4-5.659V5a2 2 0 10-4 0v.341C7.67 6.165 6 8.388 6 11v3.159c0 .538-.214 1.055-.595 1.436L4 17h5m6 0v1a3 3 0 11-6 0v-1m6 0H9" />
-                                </svg>
-                                <span>Reminder Aktivitas</span>
-                            </div>
+                            <svg class="w-4 h-4 flex-shrink-0 transition" :class="route().current('reminder.*') ? 'text-slate-900' : 'text-slate-400 group-hover:text-slate-600'" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z" />
+                            </svg>
+                            <span>Reminder</span>
                         </Link>
 
                         <!-- Laporan Kendala (Aduan IT ke Superadmin) -->
@@ -602,16 +688,25 @@ onUnmounted(() => {
 
                 <!-- Right: Notification & User Profile -->
                 <div class="flex items-center gap-3 sm:gap-4">
-                    <!-- Interactive Real-time Notification Bell Dropdown -->
+                    <span v-if="pageRefreshError" class="hidden md:inline text-xs text-rose-700" role="alert">{{ pageRefreshError }}</span>
+                    <span class="hidden md:inline text-[11px] text-slate-500 whitespace-nowrap" aria-live="polite">
+                        Data diperbarui: {{ lastPageRefreshLabel }}
+                    </span>
+                    <button type="button" @click="refreshCurrentPage" :disabled="pageRefreshPending"
+                        class="rounded-lg border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-50 disabled:opacity-50"
+                        title="Perbarui data halaman ini dan notifikasi">
+                        {{ pageRefreshPending ? 'Memperbarui...' : 'Perbarui Data' }}
+                    </button>
+                    <!-- Panel notifikasi diperbarui ketika dibuka. -->
                     <div class="relative" ref="notificationDropdownRef">
                         <button @click="toggleNotificationDropdown"
                             type="button"
                             class="p-2 text-slate-500 hover:text-slate-800 rounded-full hover:bg-slate-100 transition relative focus:outline-none"
-                            title="Notifikasi Sistem Real-time">
+                            title="Buka Notifikasi Sistem">
                             <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 17h5l-1.405-1.405A2.032 2.032 0 0118 14.158V11a6.002 6.002 0 00-4-5.659V5a2 2 0 10-4 0v.341C7.67 6.165 6 8.388 6 11v3.159c0 .538-.214 1.055-.595 1.436L4 17h5m6 0v1a3 3 0 11-6 0v-1m6 0H9" />
                             </svg>
-                            <!-- Live Unread Badge Counter -->
+                            <!-- Jumlah belum dibaca dari pembaruan terakhir. -->
                             <span v-if="unreadNotificationCount > 0"
                                 class="absolute -top-0.5 -right-0.5 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white font-mono font-bold text-[10px] flex items-center justify-center ring-2 ring-white animate-pulse">
                                 {{ unreadNotificationCount > 99 ? '99+' : unreadNotificationCount }}
@@ -643,10 +738,15 @@ onUnmounted(() => {
                                         class="text-[11px] font-semibold text-slate-600 hover:text-slate-900 hover:underline">
                                         Tandai Semua Dibaca
                                     </button>
+                                    <button type="button" @click="fetchNotifications(false)" :disabled="notificationRequestPending"
+                                        class="text-[11px] font-semibold text-slate-600 hover:text-slate-900 disabled:opacity-50">
+                                        Perbarui
+                                    </button>
                                 </div>
 
                                 <!-- Notifications List -->
                                 <div class="max-h-80 overflow-y-auto divide-y divide-slate-100">
+                                    <div v-if="notificationError" class="p-3 text-xs text-rose-700" role="alert">{{ notificationError }}</div>
                                     <div v-for="notif in recentNotifications" :key="notif.id"
                                         @click="handleNotificationClick(notif)"
                                         class="p-3.5 hover:bg-slate-50 cursor-pointer transition flex items-start gap-3"
@@ -706,8 +806,9 @@ onUnmounted(() => {
 
                     <!-- User Profile Info Badge (No Pop-up) -->
                     <div class="flex items-center gap-2.5 p-1 rounded-xl text-left select-none">
-                        <div class="w-8 h-8 rounded-lg bg-slate-900 text-white font-black text-xs flex items-center justify-center tracking-tight shadow-xs">
-                            {{ userInitials }}
+                        <div class="w-8 h-8 rounded-lg bg-slate-900 text-white font-black text-xs flex items-center justify-center tracking-tight shadow-xs overflow-hidden border border-slate-200">
+                            <img v-if="user.foto_url" :src="user.foto_url" :alt="user.nama_lengkap || user.name" class="w-full h-full object-cover" />
+                            <span v-else>{{ userInitials }}</span>
                         </div>
                         <div class="hidden md:flex flex-col text-left leading-tight">
                             <span class="text-xs font-bold text-slate-800 line-clamp-1">
@@ -827,6 +928,9 @@ onUnmounted(() => {
                     <svg class="w-5 h-5 transition" :class="route().current('dinas-luar.*') ? 'text-slate-950' : 'text-slate-400'" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                         <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17.657 16.657L13.414 20.9a1.998 1.998 0 01-2.827 0l-4.244-4.243a8 8 0 1111.314 0z" /><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 11a3 3 0 11-6 0 3 3 0 016 0z" />
                     </svg>
+                    <span v-if="pendingDinasLuarCount > 0" class="absolute -top-1 -right-1.5 min-w-[14px] h-[14px] px-0.5 rounded-full bg-amber-500 text-white font-mono text-[9px] font-bold flex items-center justify-center">
+                        {{ pendingDinasLuarCount }}
+                    </span>
                     <span v-if="route().current('dinas-luar.*')" class="absolute -bottom-1 left-1/2 -translate-x-1/2 w-1.5 h-1.5 rounded-full bg-slate-900"></span>
                 </div>
                 <span class="mt-0.5">Dinas Luar</span>
@@ -892,8 +996,9 @@ onUnmounted(() => {
 
                 <!-- User Profile Card in Drawer -->
                 <div class="p-3.5 bg-slate-50 border-b border-slate-200 flex items-center gap-3">
-                    <div class="w-10 h-10 rounded-xl bg-slate-900 text-white font-black text-xs flex items-center justify-center tracking-tight shadow-xs flex-shrink-0">
-                        {{ userInitials }}
+                    <div class="w-10 h-10 rounded-xl bg-slate-900 text-white font-black text-xs flex items-center justify-center tracking-tight shadow-xs flex-shrink-0 overflow-hidden border border-slate-200">
+                        <img v-if="user.foto_url" :src="user.foto_url" :alt="user.nama_lengkap || user.name" class="w-full h-full object-cover" />
+                        <span v-else>{{ userInitials }}</span>
                     </div>
                     <div class="min-w-0 flex-1">
                         <div class="text-xs font-bold text-slate-900 truncate">
@@ -959,23 +1064,25 @@ onUnmounted(() => {
                             </Link>
 
                             <Link :href="route('dinas-luar.index')" @click="showingMobileSidebar = false"
-                                class="flex items-center gap-3 px-3 py-2 rounded-xl text-xs font-medium transition"
+                                class="flex items-center justify-between px-3 py-2 rounded-xl text-xs font-medium transition"
                                 :class="route().current('dinas-luar.*') ? 'bg-slate-100 text-slate-900 font-bold border border-slate-200/90 shadow-2xs' : 'text-slate-700 hover:bg-slate-100'">
-                                <svg class="w-4 h-4 text-slate-500" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17.657 16.657L13.414 20.9a1.998 1.998 0 01-2.827 0l-4.244-4.243a8 8 0 1111.314 0z" /><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 11a3 3 0 11-6 0 3 3 0 016 0z" /></svg>
-                                <span>Dinas Luar (DL)</span>
+                                <div class="flex items-center gap-3">
+                                    <svg class="w-4 h-4 text-slate-500" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17.657 16.657L13.414 20.9a1.998 1.998 0 01-2.827 0l-4.244-4.243a8 8 0 1111.314 0z" /><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 11a3 3 0 11-6 0 3 3 0 016 0z" /></svg>
+                                    <span>Dinas Luar (DL)</span>
+                                </div>
+                                <span v-if="pendingDinasLuarCount > 0" class="px-1.5 py-0.5 text-[10px] font-mono font-bold rounded-full bg-amber-500 text-white">
+                                    {{ pendingDinasLuarCount }}
+                                </span>
+                            </Link>
+
+                            <Link :href="route('reminder.index')" @click="showingMobileSidebar = false"
+                                class="flex items-center gap-3 px-3 py-2 rounded-xl text-xs font-medium transition"
+                                :class="route().current('reminder.*') ? 'bg-slate-100 text-slate-900 font-bold border border-slate-200/90 shadow-2xs' : 'text-slate-700 hover:bg-slate-100'">
+                                <svg class="w-4 h-4 text-slate-500" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z" /></svg>
+                                <span>Reminder</span>
                             </Link>
                         </div>
                     </div>
-
-                    <Link v-if="isKasiOrAdmin" :href="route('activity-download.index')" @click="showingMobileSidebar = false"
-                        class="flex items-center gap-3 px-3 py-2 rounded-xl text-xs font-medium text-slate-700 hover:bg-slate-100">
-                        <span>Tarik Data Aktivitas PJLP</span>
-                    </Link>
-                    <Link v-if="isPjlp || isKasiOrAdmin" :href="route('reminder.index')" @click="showingMobileSidebar = false"
-                        class="flex items-center gap-3 px-3 py-2 rounded-xl text-xs font-medium transition"
-                        :class="route().current('reminder.index') ? 'bg-slate-100 text-slate-900 font-bold border border-slate-200' : 'text-slate-700 hover:bg-slate-100'">
-                        <span>Reminder Aktivitas</span>
-                    </Link>
 
                     <!-- Group 2: Administrasi & Master (Khusus Kasi / Superadmin) -->
                     <div v-if="isKasiOrAdmin">

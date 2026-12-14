@@ -8,6 +8,27 @@ import { ZiggyVue } from '../../vendor/tightenco/ziggy';
 
 const appName = import.meta.env.VITE_APP_NAME || 'Laravel';
 
+// Pastikan klik pada input type="month" dan type="date" langsung membuka picker kalender
+if (typeof window !== 'undefined') {
+    document.addEventListener('click', (e) => {
+        const target = e.target;
+        if (
+            target instanceof HTMLInputElement &&
+            (target.type === 'month' || target.type === 'date') &&
+            !target.disabled &&
+            !target.readOnly
+        ) {
+            try {
+                if (typeof target.showPicker === 'function') {
+                    target.showPicker();
+                }
+            } catch (err) {
+                // Abaikan jika picker sudah terbuka atau browser tidak mendukung
+            }
+        }
+    });
+}
+
 createInertiaApp({
     title: (title) => `${title} - ${appName}`,
     resolve: (name) =>

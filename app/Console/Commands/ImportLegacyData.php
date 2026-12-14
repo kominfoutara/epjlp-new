@@ -30,6 +30,11 @@ class ImportLegacyData extends Command
      */
     public function handle(): int
     {
+        if (DB::getDriverName() !== 'mysql') {
+            $this->error('Perintah impor lama ini khusus target MySQL dan tidak boleh dijalankan pada PostgreSQL.');
+            return self::FAILURE;
+        }
+
         $legacyDb = $this->option('legacy-db');
         $this->info("=== Memulai Migrasi Data dari Project Lama ({$legacyDb}) ===");
 
@@ -209,7 +214,9 @@ class ImportLegacyData extends Command
                 // Map status validasi
                 $status = 'Menunggu';
                 if ($r['status_validasi'] === 'Diterima') {
-                    $status = 'Disetujui';
+                    $status = 'Diterima';
+                } elseif ($r['status_validasi'] === 'Disetujui') {
+                    $status = 'Diterima';
                 } elseif ($r['status_validasi'] === 'Ditolak') {
                     $status = 'Ditolak';
                 }
@@ -284,6 +291,9 @@ class ImportLegacyData extends Command
                 }
                 $this->info("Foto profil berhasil disinkronisasi ke {$targetFoto}");
             }
+
+            // 7. Sinkronisasi & Migrasi Dinas Luar
+            $this->call('epjlp:migrate-legacy-dl', ['--source' => 'C:\\Users\\andika\\epjlp-main']);
         }
 
         $this->info("=== Migrasi Data Selesai dengan Sukses! ===");

@@ -24,7 +24,7 @@ class IssueReportController extends Controller
         // Base query for stats
         $baseStatsQuery = IssueReport::query()->forUser($user);
 
-        $stats = [
+        $stats = fn () => [
             'total' => (clone $baseStatsQuery)->count(),
             'menunggu' => (clone $baseStatsQuery)->where('status', 'Menunggu')->count(),
             'diproses' => (clone $baseStatsQuery)->where('status', 'Diproses')->count(),
@@ -33,7 +33,7 @@ class IssueReportController extends Controller
         ];
 
         // Paginated records
-        $reports = IssueReport::with([
+        $reports = fn () => IssueReport::with([
             'user:id,name,nama_lengkap,role,seksi,posisi_pekerjaan,foto,no_wa',
             'handler:id,name,nama_lengkap,role,seksi'
         ])

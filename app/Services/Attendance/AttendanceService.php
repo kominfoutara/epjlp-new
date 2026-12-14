@@ -3,6 +3,7 @@
 namespace App\Services\Attendance;
 
 use App\Models\Attendance;
+use App\Models\DinasLuar;
 use App\Models\User;
 use App\Services\Fingerprint\FingerprintSoapService;
 use Carbon\Carbon;
@@ -12,9 +13,12 @@ use Illuminate\Support\Facades\Log;
 
 class AttendanceService
 {
+    private array $monthlyCalculationCache = [];
+
     public function __construct(
         protected FingerprintSoapService $soapService,
-        protected AttendanceCalculationService $calculator
+        protected AttendanceCalculationService $calculator,
+        protected NationalHolidayService $nationalHolidays
     ) {}
 
     /**
@@ -22,6 +26,9 @@ class AttendanceService
      */
     public function syncFromMachine(?string $ip = null, ?string $bulan = null, ?string $tahun = null): array
     {
+        @ini_set('memory_limit', '512M');
+        @set_time_limit(180);
+
         try {
             $rawLogs = $this->soapService->fetchAttendanceLogs($ip);
         } catch (\Exception $e) {
@@ -35,6 +42,15 @@ class AttendanceService
         }
 
         if (empty($rawLogs)) {
+            $lastErr = $this->soapService->getLastError();
+            if ($lastErr) {
+                return [
+                    'success' => false,
+                    'count' => 0,
+                    'message' => $lastErr,
+                ];
+            }
+
             return [
                 'success' => true,
                 'count' => 0,
@@ -162,7 +178,7 @@ class AttendanceService
             return [
                 'success' => true,
                 'count' => 0,
-                'message' => "Tidak ada log yang cocok dengan PIN PJLP terdaftar untuk {$periodLabel}. Periksa periode, PIN pegawai, dan ketersediaan log pada mesin.",
+                'message' => "Tidak ada rekaman log presensi dari mesin untuk {$periodLabel}. (Catatan: mesin fingerprint kantor menyimpan data dari 15 Desember 2025 s/d November 2026).",
             ];
         }
 
@@ -170,9 +186,22 @@ class AttendanceService
 
         DB::beginTransaction();
         try {
+            $pins = array_unique(array_column($groupedLogs, 'pin'));
+            $dates = array_unique(array_column($groupedLogs, 'tanggal'));
+
+            $existingMap = Attendance::whereIn('pin', $pins)
+                ->whereIn('tanggal', $dates)
+                ->get()
+                ->keyBy(function ($a) {
+                    $tgl = $a->tanggal instanceof \Carbon\CarbonInterface
+                        ? $a->tanggal->format('Y-m-d')
+                        : substr((string) $a->tanggal, 0, 10);
+                    return trim((string) $a->pin) . '_' . $tgl;
+                });
+
             foreach ($groupedLogs as $record) {
-                $pin = $record['pin'];
-                $date = $record['tanggal'];
+                $pin = trim((string) $record['pin']);
+                $date = substr((string) $record['tanggal'], 0, 10);
                 $firstScan = $record['masuk'];
                 $lastScan = $record['pulang'];
 
@@ -180,7 +209,8 @@ class AttendanceService
                 $scheduledIn = $user->jam_masuk ?: '07:30:00';
                 $scheduledOut = $user->jam_pulang ?: '16:00:00';
 
-                $attendance = Attendance::firstOrNew([
+                $compositeKey = $pin . '_' . $date;
+                $attendance = $existingMap->get($compositeKey) ?? Attendance::firstOrNew([
                     'pin' => $pin,
                     'tanggal' => $date,
                 ]);
@@ -204,7 +234,7 @@ class AttendanceService
                     $attendance->waktu_kompensasi = $this->calculator->calculateCompensation($attendance->absen_pulang, $scheduledOut);
                 }
 
-                if (empty($attendance->keterangan)) {
+                if (empty($attendance->keterangan) || in_array($attendance->keterangan, ['ALPA', 'Belum Ada Data', 'DL DITOLAK'], true)) {
                     $attendance->keterangan = 'WFO';
                 }
 
@@ -236,8 +266,10 @@ class AttendanceService
      */
     public function getMonthlyRecap(string $monthYear, ?int $userId = null, ?string $seksi = null): Collection
     {
+        $holidayDates = $this->nationalHolidays->forYear((int) substr($monthYear, 0, 4))['dates'] ?? [];
         $query = User::pjlp()->active()->with(['attendances' => function ($q) use ($monthYear) {
-            $q->where('tanggal', 'like', "{$monthYear}%");
+            $q->whereYear('tanggal', (int) substr($monthYear, 0, 4))
+                ->whereMonth('tanggal', (int) substr($monthYear, 5, 2));
         }]);
 
         if ($userId) {
@@ -245,11 +277,12 @@ class AttendanceService
         }
 
         if ($seksi) {
-            $query->where('seksi', $seksi);
+            $query->seksi($seksi);
         }
 
-        return $query->get()->map(function ($user) {
-            $attendances = $user->attendances;
+        return $query->get()->map(function ($user) use ($holidayDates, $monthYear) {
+            $attendances = $user->attendances->reject(fn ($attendance) => isset($holidayDates[$attendance->tanggal->toDateString()]));
+            $days = collect($this->getMonthlyCalculation($monthYear, $user)['days'])->reject(fn ($day) => $day['is_holiday']);
 
             return [
                 'user_id' => $user->id,
@@ -257,20 +290,214 @@ class AttendanceService
                 'pin' => $user->pin,
                 'seksi' => $user->seksi,
                 'posisi' => $user->posisi_pekerjaan,
-                'total_hadir' => $attendances->where('keterangan', 'WFO')->count(),
-                'total_dl' => $attendances->filter(fn($a) => in_array($a->keterangan, ['DL AWAL', 'DL AKHIR', 'DL PENUH']))->count(),
-                'total_sakit' => $attendances->where('keterangan', 'SAKIT')->count(),
-                'total_cuti' => $attendances->where('keterangan', 'CUTI')->count(),
-                'total_izin' => $attendances->filter(fn($a) => in_array($a->keterangan, ['IZIN AWAL', 'IZIN AKHIR', 'IZIN PENUH']))->count(),
-                'total_alpa' => $attendances->where('keterangan', 'ALPA')->count(),
+                'total_hadir' => $days->filter(fn ($day) => $day['status_code'] === 'WFO' && ($day['scan_in'] || $day['scan_out']))->count(),
+                'total_dl' => $days->filter(fn ($day) => in_array($day['status_code'], ['DL AWAL', 'DL AKHIR', 'DL PENUH'], true))->count(),
+                'total_sakit' => $days->where('status_code', 'SAKIT')->count(),
+                'total_cuti' => $days->where('status_code', 'CUTI')->count(),
+                'total_izin' => $days->filter(fn ($day) => str_starts_with($day['status_code'] ?? '', 'IZIN') && !str_ends_with($day['status_code'], ' (Menunggu)'))->count(),
+                'total_alpa' => $days->filter(fn ($day) => $day['is_missing'])->count(),
                 'records' => $attendances,
             ];
         });
     }
 
+    /** Perhitungan harian dibatasi sampai hari ini agar tanggal mendatang tidak menjadi alpa. */
+    public function getMonthlyCalculation(string $monthYear, User $user): array
+    {
+        $cacheKey = $monthYear . ':' . $user->id;
+        if (isset($this->monthlyCalculationCache[$cacheKey])) {
+            return $this->monthlyCalculationCache[$cacheKey];
+        }
+        $start = Carbon::createFromFormat('!Y-m', $monthYear)->startOfMonth();
+        $end = $start->copy()->endOfMonth()->min(Carbon::today());
+        $records = $user->pin ? Attendance::where('pin', $user->pin)->whereBetween('tanggal', [$start->toDateString(), $end->toDateString()])->get()->keyBy(fn ($a) => $a->tanggal->toDateString()) : collect();
+        $requests = DinasLuar::where('user_id', $user->id)
+            ->overlapsDates($start->toDateString(), $end->toDateString())
+            ->whereIn('status_verifikasi', ['Disetujui', 'Menunggu'])
+            ->orderByRaw("CASE WHEN status_verifikasi = 'Disetujui' THEN 0 ELSE 1 END")
+            ->get();
+        $requestsByDate = [];
+        foreach ($requests as $request) {
+            for ($date = $request->waktu->copy()->startOfDay(), $last = ($request->tanggal_selesai ?? $request->waktu)->copy()->startOfDay(); $date->lte($last) && $date->lte($end); $date->addDay()) {
+                if ($date->gte($start)) $requestsByDate[$date->toDateString()][] = $request;
+            }
+        }
+        $requests = collect($requestsByDate)->map(fn ($items) => collect($items));
+        $holidayDates = $this->nationalHolidays->forYear($start->year)['dates'] ?? [];
+        $days = [];
+        $totals = ['work_days' => 0, 'complete' => 0, 'incomplete' => 0, 'missing' => 0, 'holidays' => 0, 'late' => 0, 'early' => 0, 'compensation' => 0, 'compensation_used' => 0, 'compensation_balance' => 0, 'time_deduction' => 0, 'absence_deduction' => 0, 'total_deduction' => 0, 'scheduled_seconds' => 0];
+        for ($day = $start->copy(); $day->lte($end); $day->addDay()) {
+            $attendance = $records->get($day->toDateString());
+            $nationalHoliday = $holidayDates[$day->toDateString()] ?? null;
+            $holiday = $day->isWeekend() || $nationalHoliday !== null;
+            $in = $user->jam_masuk ?: '07:30:00';
+            $out = $user->jam_pulang ?: '16:00:00';
+            $scheduled = max(0, strtotime($out) - strtotime($in));
+            $dayRequests = $requests->get($day->toDateString());
+            $approvedRequest = $dayRequests?->firstWhere('status_verifikasi', 'Disetujui');
+            $pendingRequest = $dayRequests?->firstWhere('status_verifikasi', 'Menunggu');
+            $hasScan = (bool) ($attendance?->absen_masuk || $attendance?->absen_pulang);
+            $status = $attendance?->keterangan;
+            if ($approvedRequest) {
+                $status = $approvedRequest->tipe;
+            } elseif ($hasScan && (!$status || in_array($status, ['ALPA', 'Belum Ada Data', 'DL DITOLAK'], true))) {
+                $status = 'WFO';
+            } elseif (!$hasScan && $pendingRequest && (!$status || in_array($status, ['WFO', 'ALPA', 'Belum Ada Data', 'DL DITOLAK'], true))) {
+                $status = $pendingRequest->tipe . ' (Menunggu)';
+            }
+            $excused = in_array($status, ['DL AWAL', 'DL AKHIR', 'DL PENUH', 'SAKIT', 'CUTI', 'IZIN', 'IZIN AWAL', 'IZIN AKHIR', 'IZIN PENUH', 'WFH'], true)
+                || ($pendingRequest && str_ends_with($status ?? '', ' (Menunggu)'));
+            // Hitung dari scan asli agar nilai durasi lama yang salah tidak ikut ke rekap.
+            $late = $holiday || $excused || !$attendance?->absen_masuk ? 0 : $this->durationSeconds($this->calculator->calculateLate($attendance->absen_masuk, $in));
+            $early = $holiday || $excused || !$attendance?->absen_pulang ? 0 : $this->durationSeconds($this->calculator->calculateEarlyLeave($attendance->absen_pulang, $out));
+            $compensation = $holiday || $excused || !$attendance?->absen_masuk || !$attendance?->absen_pulang ? 0 : $this->durationSeconds($this->calculator->calculateCompensation($attendance->absen_pulang, $out));
+            if ($nationalHoliday !== null) {
+                $hasCompleteScan = $attendance?->absen_masuk && $attendance?->absen_pulang;
+                $approvedDl = $approvedRequest && in_array($approvedRequest->tipe, ['DL AWAL', 'DL AKHIR', 'DL PENUH'], true);
+                if ($hasCompleteScan) {
+                    $compensation = min(8 * 3600, max(0, strtotime($attendance->absen_pulang) - strtotime($attendance->absen_masuk)));
+                } elseif ($approvedDl) {
+                    $compensation = 8 * 3600;
+                }
+            }
+            $missing = !$holiday && !$excused && !$hasScan;
+            $incomplete = !$holiday && !$excused && !$missing && (!$attendance?->absen_masuk || !$attendance?->absen_pulang);
+            $absence = $missing ? $scheduled : 0;
+            $totals['holidays'] += (int) $holiday;
+            $totals['work_days'] += (int) !$holiday;
+            $totals['complete'] += (int) (!$holiday && !$excused && !$missing && !$incomplete);
+            $totals['incomplete'] += (int) $incomplete;
+            $totals['missing'] += (int) $missing;
+            foreach (['late' => $late, 'early' => $early, 'compensation' => $compensation, 'absence_deduction' => $absence] as $key => $seconds) $totals[$key] += $seconds;
+            if (!$holiday) $totals['scheduled_seconds'] += $scheduled;
+            $days[] = ['date' => $day->toDateString(), 'schedule' => "$in - $out", 'scan_in' => $attendance?->absen_masuk, 'scan_out' => $attendance?->absen_pulang, 'status' => $nationalHoliday ? "Libur Nasional: {$nationalHoliday}" : ($holiday ? 'Hari Libur Akhir Pekan' : ($status ?: ($missing ? 'Belum ada data absensi' : 'WFO'))), 'status_code' => $status, 'is_holiday' => $holiday, 'is_missing' => $missing, 'late' => $this->formatDuration($late), 'early' => $this->formatDuration($early), 'compensation' => $this->formatDuration($compensation), 'compensation_used' => '00:00:00', 'compensation_balance' => '00:00:00', 'time_deduction' => '00:00:00', 'absence_deduction' => $this->formatDuration($absence)];
+        }
+        // Saldo direset tiap bulan, lalu seluruh lembur periode ini dialokasikan ke
+        // keterlambatan periode yang sama, termasuk keterlambatan sebelum tanggal lembur.
+        $balance = $totals['compensation'];
+        foreach ($days as &$daily) {
+            $late = $this->durationSeconds($daily['late']);
+            $early = $this->durationSeconds($daily['early']);
+            $used = min($balance, $late);
+            $balance -= $used;
+            $timeDeduction = $late - $used + $early;
+            $daily['compensation_used'] = $this->formatDuration($used);
+            $daily['compensation_balance'] = $this->formatDuration($balance);
+            $daily['time_deduction'] = $this->formatDuration($timeDeduction);
+            $totals['compensation_used'] += $used;
+            $totals['time_deduction'] += $timeDeduction;
+        }
+        unset($daily);
+        $totals['compensation_balance'] = $balance;
+        $totals['total_deduction'] = $totals['time_deduction'] + $totals['absence_deduction'];
+        $totals['day_equivalent'] = $totals['scheduled_seconds'] ? round($totals['total_deduction'] / $totals['scheduled_seconds'], 4) : 0;
+        return $this->monthlyCalculationCache[$cacheKey] = ['totals' => $totals, 'days' => $days];
+    }
+
+    private function durationSeconds(?string $duration): int
+    {
+        if (!$duration || !preg_match('/^(\d{1,3}):(\d{2}):(\d{2})$/', $duration, $parts)) return 0;
+        return (int) $parts[1] * 3600 + (int) $parts[2] * 60 + (int) $parts[3];
+    }
+
+    public function formatDuration(int $seconds): string
+    {
+        return sprintf('%02d:%02d:%02d', intdiv($seconds, 3600), intdiv($seconds % 3600, 60), $seconds % 60);
+    }
+
     public function getCalculator(): AttendanceCalculationService
     {
         return $this->calculator;
+    }
+
+    /**
+     * Evaluasi batas waktu kehadiran (Cutoff Jam 5 Sore / 17:00 WIB).
+     * Jika pegawai tidak melakukan absensi masuk melalui fingerprint/presensi atau mengajukan DL sampai jam 17:00,
+     * maka absensi dianggap Tidak Hadir (ALPA).
+     */
+    public function evaluateCutoffAttendance(?string $date = null, bool $force = false): int
+    {
+        $targetDate = $date ?: Carbon::today()->toDateString();
+        $carbonDate = Carbon::parse($targetDate);
+
+        // Jangan proses hari Sabtu & Minggu (hari libur) kecuali dipaksa
+        if (!$force && ($carbonDate->isWeekend() || $this->nationalHolidays->isHoliday($carbonDate))) {
+            return 0;
+        }
+
+        $today = Carbon::today()->toDateString();
+        $isToday = ($targetDate === $today);
+        $nowHour = (int) Carbon::now()->format('H');
+
+        // Untuk hari ini: sebelum jam 17:00 pegawai masih berkesempatan absen masuk atau mengajukan DL
+        if (!$force && $isToday && $nowHour < 17) {
+            return 0;
+        }
+
+        $pjlpUsers = User::pjlp()->active()->whereNotNull('pin')->get(['id', 'pin']);
+        if ($pjlpUsers->isEmpty()) {
+            return 0;
+        }
+
+        $attendances = Attendance::whereIn('pin', $pjlpUsers->pluck('pin'))
+            ->where('tanggal', $targetDate)
+            ->get()
+            ->keyBy('pin');
+        $dlUserIds = \App\Models\DinasLuar::whereIn('user_id', $pjlpUsers->pluck('id'))
+            ->coversDate($targetDate)
+            ->whereIn('status_verifikasi', ['Menunggu', 'Disetujui'])
+            ->distinct()
+            ->pluck('user_id')
+            ->flip();
+        $markedCount = 0;
+
+        foreach ($pjlpUsers as $user) {
+            $attendance = $attendances->get($user->pin);
+
+            // 1. Jika sudah ada absen masuk (fingerprint atau presensi mandiri), user hadir
+            if ($attendance && (!empty($attendance->absen_masuk) || !empty($attendance->absen_pulang))) {
+                continue;
+            }
+
+            // 2. Jika sudah ada status kehadiran resmi (WFO, SAKIT, IZIN, CUTI, DL)
+            if ($attendance && in_array($attendance->keterangan, [
+                'WFO', 'DL AWAL', 'DL AKHIR', 'DL PENUH', 'SAKIT', 'CUTI', 'IZIN', 'IZIN AWAL', 'IZIN AKHIR', 'IZIN PENUH', 'WFH'
+            ])) {
+                continue;
+            }
+
+            // 3. Cek apakah ada permohonan Dinas Luar (termasuk SAKIT & IZIN) yang diajukan untuk tanggal ini
+            // Status yang membebaskan dari ALPA adalah 'Menunggu' atau 'Disetujui'
+            if ($dlUserIds->has($user->id)) {
+                continue;
+            }
+
+            // 4. Pegawai tidak absen masuk dan tidak mengajukan DL sampai jam 5 sore -> Dianggap Tidak Hadir (ALPA)
+            if (!$attendance) {
+                $attendance = new Attendance([
+                    'pin' => $user->pin,
+                    'tanggal' => $targetDate,
+                ]);
+            }
+
+            if ($attendance->keterangan !== 'ALPA') {
+                $attendance->absen_masuk = null;
+                $attendance->absen_pulang = null;
+                $attendance->keterangan = 'ALPA';
+                $attendance->save();
+                $markedCount++;
+            }
+        }
+
+        return $markedCount;
+    }
+
+    /**
+     * Pastikan data presensi hari ini dievaluasi.
+     */
+    public function ensureTodayAttendance(?Collection $users = null): void
+    {
+        $this->evaluateCutoffAttendance();
     }
 
     /**
@@ -280,18 +507,122 @@ class AttendanceService
     {
         $usersQuery = User::pjlp()->active();
         if ($seksi) {
-            $usersQuery->where('seksi', $seksi);
+            $cleanSeksi = trim(preg_replace('/^(seksi|subbagian)\s+/i', '', $seksi));
+            $usersQuery->where(function ($q) use ($seksi, $cleanSeksi) {
+                $q->where('seksi', $seksi)
+                  ->orWhere('seksi', $cleanSeksi)
+                  ->orWhere('seksi', 'like', "%{$cleanSeksi}%");
+            });
         }
-        $totalPjlp = $usersQuery->count();
-        $pins = $usersQuery->whereNotNull('pin')->pluck('pin');
+        $users = $usersQuery->get(['id', 'pin', 'seksi']);
+        $totalPjlp = $users->count();
+        $pins = $users->pluck('pin')->filter()->values();
+        $userIds = $users->pluck('id')->values();
 
-        $attendances = Attendance::whereIn('pin', $pins)->whereDate('tanggal', $date)->get();
+        $month = Carbon::parse($date)->format('Y-m');
 
-        $hadirMasuk = $attendances->whereNotNull('absen_masuk')->count();
-        $hadirPulang = $attendances->whereNotNull('absen_pulang')->count();
-        $sedangBekerja = $attendances->filter(fn($a) => !empty($a->absen_masuk) && empty($a->absen_pulang))->count();
-        $terlambat = $attendances->filter(fn($a) => !empty($a->terlambat) && $a->terlambat !== '00:00:00')->count();
-        $belumHadir = max(0, $totalPjlp - $hadirMasuk);
+        // Absensi harian (pada tanggal spesifik $date)
+        $attendances = Attendance::whereIn('pin', $pins)->whereDate('tanggal', $date)->get()->keyBy('pin');
+        $dinasLuars = \App\Models\DinasLuar::whereIn('user_id', $userIds)
+            ->coversDate($date)
+            ->whereIn('status_verifikasi', ['Disetujui', 'Menunggu'])
+            ->latest('waktu')
+            ->get()
+            ->groupBy('user_id');
+
+        $hadirMasuk = 0;
+        $hadirPulang = 0;
+        $sedangBekerja = 0;
+        $terlambat = 0;
+        $sakitHariIni = 0;
+        $izinHariIni = 0;
+        $cutiHariIni = 0;
+        $totalDl = 0;
+
+        foreach ($users as $u) {
+            $att = $attendances->get($u->pin);
+            $dl = $dinasLuars->get($u->id)?->first();
+
+            $isMasuk = !empty($att?->absen_masuk);
+            $isPulang = !empty($att?->absen_pulang);
+
+            if ($isMasuk) {
+                $hadirMasuk++;
+                if (!$isPulang) {
+                    $sedangBekerja++;
+                }
+            }
+            if ($isPulang) {
+                $hadirPulang++;
+            }
+            if (!empty($att?->terlambat) && $att->terlambat !== '00:00:00') {
+                $terlambat++;
+            }
+
+            // Status Kehadiran Hari Ini (Sakit, Izin, Cuti, DL)
+            $ket = $att?->keterangan ?? '';
+            $dlTipe = $dl?->tipe ?? '';
+
+            if ($ket === 'SAKIT' || $dlTipe === 'SAKIT') {
+                $sakitHariIni++;
+            } elseif (str_starts_with($ket, 'IZIN') || $dlTipe === 'IZIN') {
+                $izinHariIni++;
+            } elseif ($ket === 'CUTI' || $dlTipe === 'CUTI') {
+                $cutiHariIni++;
+            } elseif (str_starts_with($ket, 'DL') || str_starts_with($dlTipe, 'DL')) {
+                $totalDl++;
+            }
+        }
+
+        // Akumulasi absensi Sakit, Izin, Cuti bulan berjalan ($month)
+        $sakitDays = [];
+        $izinDays = [];
+        $cutiDays = [];
+
+        $monthAttendances = Attendance::whereIn('pin', $pins)
+            ->whereYear('tanggal', (int) substr($month, 0, 4))
+            ->whereMonth('tanggal', (int) substr($month, 5, 2))->get();
+        $monthStart = Carbon::createFromFormat('!Y-m', $month)->startOfMonth();
+        $monthEnd = $monthStart->copy()->endOfMonth();
+        $monthDinasLuars = \App\Models\DinasLuar::whereIn('user_id', $userIds)
+            ->overlapsDates($monthStart->toDateString(), $monthEnd->toDateString())
+            ->whereIn('status_verifikasi', ['Disetujui', 'Menunggu'])
+            ->get();
+
+        foreach ($monthAttendances as $a) {
+            $aDate = Carbon::parse($a->tanggal)->toDateString();
+            if (($a->keterangan ?? '') === 'SAKIT') {
+                $sakitDays[$a->pin . '_' . $aDate] = true;
+            } elseif (str_starts_with($a->keterangan ?? '', 'IZIN')) {
+                $izinDays[$a->pin . '_' . $aDate] = true;
+            } elseif (($a->keterangan ?? '') === 'CUTI') {
+                $cutiDays[$a->pin . '_' . $aDate] = true;
+            }
+        }
+
+        $usersById = $users->keyBy('id');
+        foreach ($monthDinasLuars as $dl) {
+            $userPin = $usersById->get($dl->user_id)?->pin ?? $dl->user_id;
+            for ($day = $dl->waktu->copy()->startOfDay(), $last = ($dl->tanggal_selesai ?? $dl->waktu)->copy()->startOfDay(); $day->lte($last) && $day->lte($monthEnd); $day->addDay()) {
+                if ($day->lt($monthStart)) continue;
+                $key = $userPin . '_' . $day->toDateString();
+                if ($dl->tipe === 'SAKIT') $sakitDays[$key] = true;
+                elseif ($dl->tipe === 'IZIN') $izinDays[$key] = true;
+                elseif ($dl->tipe === 'CUTI') $cutiDays[$key] = true;
+            }
+        }
+
+        $totalSakitBulanIni = count($sakitDays);
+        $totalIzinBulanIni = count($izinDays);
+        $totalCutiBulanIni = count($cutiDays);
+
+        // Angka absensi Sakit & Izin menampilkan total absensi akumulatif bulan ini (atau hari ini jika lebih besar)
+        $totalSakit = max($sakitHariIni, $totalSakitBulanIni);
+        $totalIzin = max($izinHariIni, $totalIzinBulanIni);
+        $totalCuti = max($cutiHariIni, $totalCutiBulanIni);
+
+        $cutiSakitIzinHariIni = $sakitHariIni + $izinHariIni + $cutiHariIni;
+        $belumHadir = max(0, $totalPjlp - $hadirMasuk - $totalDl - $cutiSakitIzinHariIni);
 
         return [
             'total_pjlp' => $totalPjlp,
@@ -300,6 +631,20 @@ class AttendanceService
             'sedang_bekerja' => $sedangBekerja,
             'terlambat' => $terlambat,
             'belum_hadir' => $belumHadir,
+            'total_sakit' => $totalSakit,
+            'total_izin' => $totalIzin,
+            'total_cuti' => $totalCuti,
+            'sakit' => $totalSakit,
+            'izin' => $totalIzin,
+            'cuti' => $totalCuti,
+            'sakit_hari_ini' => $sakitHariIni,
+            'izin_hari_ini' => $izinHariIni,
+            'cuti_hari_ini' => $cutiHariIni,
+            'sakit_bulan_ini' => $totalSakitBulanIni,
+            'izin_bulan_ini' => $totalIzinBulanIni,
+            'cuti_bulan_ini' => $totalCutiBulanIni,
+            'cuti_sakit_izin' => $totalSakit + $totalIzin + $totalCuti,
+            'total_dl' => $totalDl,
         ];
     }
 }

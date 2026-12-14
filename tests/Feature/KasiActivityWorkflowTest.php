@@ -161,9 +161,9 @@ class KasiActivityWorkflowTest extends TestCase
     }
 
     /**
-     * Test 6: Kasudin can validate Kasi's activity.
+     * Test 6: Kasudin cannot validate activities (view-only monitoring role).
      */
-    public function test_kasudin_can_validate_kasi_activity(): void
+    public function test_kasudin_cannot_validate_activity(): void
     {
         $kasudin = User::where('role', 'Kasudin')->first();
         $kasi = User::where('role', 'Kasi')->first();
@@ -175,22 +175,36 @@ class KasiActivityWorkflowTest extends TestCase
             'jam_selesai' => '16:00',
             'kategori' => 'Koordinasi',
             'lokasi' => 'Kantor',
-            'uraian' => 'Aktivitas Kasi yang siap divalidasi Kasudin',
+            'uraian' => 'Aktivitas yang dilihat oleh Kasudin',
             'status_validasi' => 'Menunggu',
         ]);
 
+        // Attempt quick-validate approval
         $response = $this->actingAs($kasudin)->post("/aktivitas/{$activity->id}/quick-validate", [
             'status' => 'Disetujui',
-            'catatan' => 'Laporan kerja Kasi disetujui pimpinan',
+            'catatan' => 'Mencoba menyetujui',
         ]);
 
-        $response->assertSessionHas('success');
-        $this->assertEquals('Disetujui', $activity->fresh()->status_validasi);
+        $response->assertStatus(403);
+        $this->assertEquals('Menunggu', $activity->fresh()->status_validasi);
 
-        // Check notification sent to Kasi
-        $notification = AppNotification::where('user_id', $kasi->id)->latest('id')->first();
-        $this->assertNotNull($notification);
-        $this->assertStringContainsString('Disetujui', $notification->title);
+        // Attempt quick-validate rejection
+        $responseReject = $this->actingAs($kasudin)->post("/aktivitas/{$activity->id}/quick-validate", [
+            'status' => 'Ditolak',
+            'catatan' => 'Mencoba menolak',
+        ]);
+
+        $responseReject->assertStatus(403);
+        $this->assertEquals('Menunggu', $activity->fresh()->status_validasi);
+
+        // Attempt bulk validation checkbox
+        $responseBulk = $this->actingAs($kasudin)->post('/aktivitas-bulk/validate', [
+            'selected_ids' => [$activity->id],
+            'status' => 'Disetujui',
+        ]);
+
+        $responseBulk->assertStatus(403);
+        $this->assertEquals('Menunggu', $activity->fresh()->status_validasi);
     }
 
     /**

@@ -2,6 +2,19 @@
 import { ref, computed, onMounted, onUnmounted, watch } from 'vue';
 import AuthenticatedLayout from '@/Layouts/AuthenticatedLayout.vue';
 import { Head, router, Link, useForm, usePage } from '@inertiajs/vue3';
+import {
+    FileSpreadsheet,
+    FileText,
+    Upload,
+    Download,
+    Printer,
+    X,
+    Check,
+    AlertCircle,
+    Info,
+    ChevronDown,
+    ChevronUp,
+} from 'lucide-vue-next';
 
 const props = defineProps({
     isOwner: Boolean,
@@ -16,6 +29,8 @@ const props = defineProps({
 const page = usePage();
 const currentUser = computed(() => page.props.auth?.user || {});
 const isSuperadmin = computed(() => currentUser.value.role === 'Superadmin');
+const isKasudin = computed(() => currentUser.value.role === 'Kasudin');
+const canValidate = computed(() => !props.isOwner && !isSuperadmin.value && !isKasudin.value);
 
 const activityList = computed(() => {
     if (!props.activities) return [];
@@ -107,6 +122,186 @@ watch(() => props.filters?.bulan, (newVal) => {
     }
 }, { immediate: true });
 
+// Periode tanggal awal & akhir untuk laporan bulanan
+const startDate = computed(() => {
+    return `${filterMonth.value}-01`;
+});
+
+const endDate = computed(() => {
+    const parts = (filterMonth.value || getCurrentYearMonthString()).split('-');
+    const year = Number(parts[0]);
+    const month = Number(parts[1]);
+    const lastDay = new Date(year, month, 0).getDate();
+    return `${filterMonth.value}-${String(lastDay).padStart(2, '0')}`;
+});
+
+// Export Laporan Bulanan (PDF & Excel)
+const exportMonthlyPdf = () => {
+    const params = new URLSearchParams({
+        bulan: filterMonth.value,
+        start_date: startDate.value,
+        end_date: endDate.value,
+    });
+    const url = route('activity.laporan.pdf', props.targetUser?.id ? { user: props.targetUser.id } : {}) + '?' + params.toString();
+    window.open(url, '_blank');
+};
+
+const exportMonthlyExcel = () => {
+    const params = new URLSearchParams({
+        bulan: filterMonth.value,
+        start_date: startDate.value,
+        end_date: endDate.value,
+    });
+    const url = route('activity.laporan.excel', props.targetUser?.id ? { user: props.targetUser.id } : {}) + '?' + params.toString();
+    window.location.href = url;
+};
+
+const downloadTemplateExcel = () => {
+    window.location.href = route('activity.template-excel');
+};
+
+// Import Modal State & Actions
+const showImportModal = ref(false);
+const importFile = ref(null);
+const importFileName = ref('');
+const importFileSize = ref('');
+const isUploadingImport = ref(false);
+const importErrorsList = ref([]);
+const importFileInputRef = ref(null);
+const showCategoryListInModal = ref(false);
+const isDraggingImport = ref(false);
+
+const openImportModal = () => {
+    showImportModal.value = true;
+    importFile.value = null;
+    importFileName.value = '';
+    importFileSize.value = '';
+    importErrorsList.value = [];
+    showCategoryListInModal.value = false;
+    isDraggingImport.value = false;
+    if (importFileInputRef.value) {
+        importFileInputRef.value.value = '';
+    }
+};
+
+const closeImportModal = () => {
+    if (isUploadingImport.value) return;
+    showImportModal.value = false;
+    importFile.value = null;
+    importFileName.value = '';
+    importFileSize.value = '';
+    importErrorsList.value = [];
+    isDraggingImport.value = false;
+    if (importFileInputRef.value) {
+        importFileInputRef.value.value = '';
+    }
+};
+
+const formatBytes = (bytes) => {
+    if (!bytes || bytes === 0) return '0 B';
+    const k = 1024;
+    const sizes = ['B', 'KB', 'MB', 'GB'];
+    const i = Math.floor(Math.log(bytes) / Math.log(k));
+    return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + ' ' + sizes[i];
+};
+
+const setImportFile = (file) => {
+    importErrorsList.value = [];
+    if (!file) return;
+
+    const validExtensions = ['.xlsx', '.xls'];
+    const lowerName = file.name.toLowerCase();
+    const isValid = validExtensions.some(ext => lowerName.endsWith(ext));
+
+    if (!isValid) {
+        importErrorsList.value = ['Format berkas tidak valid. Harap gunakan berkas spreadsheet Excel (.xlsx atau .xls).'];
+        importFile.value = null;
+        importFileName.value = '';
+        importFileSize.value = '';
+        return;
+    }
+
+    if (file.size > 5 * 1024 * 1024) {
+        importErrorsList.value = ['Ukuran berkas terlalu besar. Batas maksimal ukuran berkas adalah 5MB.'];
+        importFile.value = null;
+        importFileName.value = '';
+        importFileSize.value = '';
+        return;
+    }
+
+    importFile.value = file;
+    importFileName.value = file.name;
+    importFileSize.value = formatBytes(file.size);
+};
+
+const handleImportFileSelect = (event) => {
+    const files = event.target.files;
+    if (files && files.length > 0) {
+        setImportFile(files[0]);
+    }
+};
+
+const handleImportDrop = (event) => {
+    isDraggingImport.value = false;
+    const files = event.dataTransfer?.files;
+    if (files && files.length > 0) {
+        setImportFile(files[0]);
+    }
+};
+
+const removeSelectedImportFile = () => {
+    importFile.value = null;
+    importFileName.value = '';
+    importFileSize.value = '';
+    if (importFileInputRef.value) {
+        importFileInputRef.value.value = '';
+    }
+};
+
+const submitImportExcel = () => {
+    if (!importFile.value) {
+        importErrorsList.value = ['Silakan pilih berkas Excel terlebih dahulu sebelum memulai import.'];
+        return;
+    }
+
+    isUploadingImport.value = true;
+    importErrorsList.value = [];
+
+    const formData = new FormData();
+    formData.append('file_excel', importFile.value);
+
+    router.post(route('activity.import-excel'), formData, {
+        forceFormData: true,
+        preserveScroll: true,
+        onSuccess: () => {
+            isUploadingImport.value = false;
+            closeImportModal();
+            triggerToast('Aktivitas berhasil diimport dari file Excel!', 'success');
+        },
+        onError: (errs) => {
+            isUploadingImport.value = false;
+            if (errs.import_errors) {
+                if (Array.isArray(errs.import_errors)) {
+                    importErrorsList.value = errs.import_errors;
+                } else if (typeof errs.import_errors === 'string') {
+                    try {
+                        const parsed = JSON.parse(errs.import_errors);
+                        importErrorsList.value = Array.isArray(parsed) ? parsed : [errs.import_errors];
+                    } catch (e) {
+                        importErrorsList.value = [errs.import_errors];
+                    }
+                }
+            } else if (errs.file_excel) {
+                importErrorsList.value = [errs.file_excel];
+            } else if (errs.error) {
+                importErrorsList.value = [errs.error];
+            } else {
+                importErrorsList.value = Object.values(errs).flat();
+            }
+        },
+    });
+};
+
 // Form Tambah / Edit Aktivitas
 const editingActivity = ref(null);
 const previewActivity = ref(null);
@@ -164,23 +359,6 @@ const fetchCategoriesAsync = async () => {
     }
 };
 
-let syncInterval = null;
-const isSyncing = ref(false);
-const lastSyncTime = ref(new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit', second: '2-digit' }));
-
-const syncDataRealtime = (silent = false) => {
-    if (!silent) isSyncing.value = true;
-    router.reload({
-        only: ['activities', 'stats'],
-        preserveScroll: true,
-        preserveState: true,
-        onFinish: () => {
-            isSyncing.value = false;
-            lastSyncTime.value = new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
-        }
-    });
-};
-
 const getFileType = (filename) => {
     if (!filename) return 'other';
     const clean = filename.trim().split('?')[0];
@@ -217,16 +395,10 @@ const getFileLabel = (filename, index) => {
 
 onMounted(() => {
     fetchCategoriesAsync();
-    syncInterval = setInterval(() => {
-        if (typeof document !== 'undefined' && document.visibilityState === 'visible' && !activityForm.processing) {
-            syncDataRealtime(true);
-        }
-    }, 20000);
     window.addEventListener('keydown', handleGlobalKeydown);
 });
 
 onUnmounted(() => {
-    if (syncInterval) clearInterval(syncInterval);
     window.removeEventListener('keydown', handleGlobalKeydown);
 });
 
@@ -258,7 +430,7 @@ const rejectPreset = ref('');
 
 // Bulk validation state for Admin/Kasi
 const selectedIds = ref([]);
-const validationStatus = ref('Disetujui');
+const validationStatus = ref('Diterima');
 const validationNote = ref('');
 const isSubmittingValidation = ref(false);
 
@@ -276,10 +448,26 @@ const triggerToast = (msg, type = 'success') => {
     }, 2000);
 };
 
+const pendingActivities = computed(() => {
+    return activityList.value.filter(a => (a.status_validasi || '').toLowerCase() === 'menunggu');
+});
+
+const isSelectAllIndeterminate = computed(() => {
+    const selectedPendingCount = pendingActivities.value.filter(a => selectedIds.value.includes(a.id)).length;
+    return selectedPendingCount > 0 && selectedPendingCount < pendingActivities.value.length;
+});
+
+const selectAllActivitiesCheckboxRef = ref(null);
+watch([isSelectAllIndeterminate, selectAllActivitiesCheckboxRef], ([val, el]) => {
+    if (el) {
+        el.indeterminate = Boolean(val);
+    }
+});
+
 const allSelected = computed({
-    get: () => activityList.value.length > 0 && selectedIds.value.length === activityList.value.length,
+    get: () => pendingActivities.value.length > 0 && pendingActivities.value.every(a => selectedIds.value.includes(a.id)),
     set: (val) => {
-        selectedIds.value = val ? activityList.value.map(a => a.id) : [];
+        selectedIds.value = val ? pendingActivities.value.map(a => a.id) : [];
     }
 });
 
@@ -716,7 +904,6 @@ const deleteActivity = (act) => {
             preserveScroll: true,
             onSuccess: () => {
                 triggerToast('Aktivitas berhasil dihapus.', 'success');
-                syncDataRealtime();
             },
         });
     }
@@ -838,21 +1025,32 @@ const formatDateIndo = (dateStr) => {
                     </p>
                 </div>
 
-                <!-- Realtime Sync Toolbar -->
-                <div class="flex items-center gap-2.5 self-start sm:self-center">
-                    <div class="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm text-xs text-slate-600 dark:text-slate-300">
-                        <span class="relative flex h-2.5 w-2.5">
-                            <span class="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
-                            <span class="relative inline-flex rounded-full h-2.5 w-2.5 bg-emerald-500"></span>
-                        </span>
-                        <span class="font-bold text-slate-800 dark:text-slate-100">Data Realtime</span>
-                        <span class="text-[11px] text-slate-400">Pkl {{ lastSyncTime }}</span>
-                    </div>
-                    <button @click="syncDataRealtime(false)" :disabled="isSyncing" type="button" title="Sinkronkan data sekarang"
-                        class="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl hover:bg-slate-50 dark:hover:bg-slate-700/80 shadow-sm transition disabled:opacity-50">
-                        <svg class="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" :class="{ 'animate-spin': isSyncing }" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>
-                        <span>{{ isSyncing ? 'Sinkron...' : 'Segarkan' }}</span>
+                <!-- Action Buttons & Realtime Sync Toolbar -->
+                <div class="flex items-center gap-2 flex-wrap self-start sm:self-center">
+                    <!-- Tombol Import Excel (Khusus Pemilik Aktivitas) -->
+                    <button v-if="isOwner" @click="openImportModal" type="button"
+                        class="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-500 rounded-xl shadow-sm transition cursor-pointer"
+                        title="Import banyak aktivitas dari berkas Excel">
+                        <Upload class="w-3.5 h-3.5" />
+                        <span>Import Excel</span>
                     </button>
+
+                    <!-- Tombol Export Excel Laporan Bulanan -->
+                    <button @click="exportMonthlyExcel" type="button"
+                        class="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/60 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 border border-emerald-200 dark:border-emerald-800 rounded-xl shadow-xs transition cursor-pointer"
+                        title="Unduh rekap laporan bulanan Excel">
+                        <FileSpreadsheet class="w-3.5 h-3.5" />
+                        <span>Export Excel</span>
+                    </button>
+
+                    <!-- Tombol Cetak / Preview PDF Laporan Bulanan -->
+                    <button @click="exportMonthlyPdf" type="button"
+                        class="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-blue-700 dark:text-blue-300 bg-blue-50 dark:bg-blue-950/60 hover:bg-blue-100 dark:hover:bg-blue-900/60 border border-blue-200 dark:border-blue-800 rounded-xl shadow-xs transition cursor-pointer"
+                        title="Cetak format resmi PDF laporan kinerja bulanan">
+                        <Printer class="w-3.5 h-3.5" />
+                        <span>Cetak PDF</span>
+                    </button>
+
                 </div>
             </div>
         </template>
@@ -898,15 +1096,15 @@ const formatDateIndo = (dateStr) => {
                 </button>
 
                 <!-- Disetujui -->
-                <button type="button" @click="filterByStatus('Disetujui')"
+                <button type="button" @click="filterByStatus('Diterima')"
                     class="p-5 rounded-2xl border text-left transition-all duration-200 flex items-center justify-between cursor-pointer"
-                    :class="currentStatusFilter === 'Disetujui'
+                    :class="currentStatusFilter === 'Diterima'
                         ? 'bg-emerald-50/50 dark:bg-emerald-950/30 border-emerald-500 dark:border-emerald-600 ring-2 ring-emerald-500/30 shadow-md'
                         : 'bg-white/80 dark:bg-slate-900/80 border-slate-200/80 dark:border-slate-800 hover:border-emerald-300 dark:hover:border-emerald-700 shadow-sm opacity-90 hover:opacity-100'">
                     <div>
                         <div class="text-[11px] font-bold text-emerald-600 dark:text-emerald-400 uppercase tracking-wider flex items-center gap-1.5">
-                            <span>Disetujui</span>
-                            <span v-if="currentStatusFilter === 'Disetujui'" class="text-[10px] text-emerald-700 dark:text-emerald-300 font-extrabold">• Aktif</span>
+                            <span>Diterima</span>
+                            <span v-if="currentStatusFilter === 'Diterima'" class="text-[10px] text-emerald-700 dark:text-emerald-300 font-extrabold">• Aktif</span>
                         </div>
                         <div class="text-3xl font-black text-emerald-600 dark:text-emerald-400 mt-1">{{ stats?.disetujui || 0 }}</div>
                         <div class="text-[11px] text-emerald-600/70 mt-0.5 font-medium">Tervalidasi atasan</div>
@@ -1212,7 +1410,7 @@ const formatDateIndo = (dateStr) => {
             </div>
 
             <!-- 2. ADMIN BULK ACTION TOOLBAR (TASK 16 OPTIMIZATION) -->
-            <div v-if="!isOwner && !isSuperadmin && activityList.length > 0"
+            <div v-if="canValidate && activityList.length > 0"
                 class="bg-gradient-to-r from-slate-900 via-indigo-950 to-slate-900 border border-indigo-800/60 p-4 sm:p-5 rounded-2xl shadow-xl text-white flex flex-col md:flex-row md:items-center justify-between gap-4">
                 <div class="flex items-center gap-3 flex-wrap">
                     <div class="flex items-center gap-2">
@@ -1227,7 +1425,7 @@ const formatDateIndo = (dateStr) => {
                     <!-- Target Status -->
                     <select v-model="validationStatus"
                         class="rounded-xl border-slate-700 bg-slate-800 text-xs font-bold text-white focus:ring-indigo-500 py-1.5 px-3">
-                        <option value="Disetujui">Setujui Massal</option>
+                        <option value="Diterima">Terima Massal</option>
                         <option value="Ditolak">Tolak Massal</option>
                     </select>
 
@@ -1279,8 +1477,8 @@ const formatDateIndo = (dateStr) => {
 
             <!-- 4. TABEL AKTIVITAS HARIAN -->
             <div id="tabel-log-aktivitas" class="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-sm overflow-hidden scroll-mt-6">
-                <div class="px-6 py-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between flex-wrap gap-2">
-                    <div class="flex items-center gap-2">
+                <div class="px-6 py-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between flex-wrap gap-3">
+                    <div class="flex items-center gap-2 flex-wrap">
                         <h3 class="text-sm font-bold text-slate-900 dark:text-slate-100">Log Aktivitas Harian</h3>
                         <span class="text-xs text-slate-400">• Total {{ totalActivitiesCount }} Catatan</span>
                         <span class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 ring-1 ring-emerald-300/40">
@@ -1288,14 +1486,26 @@ const formatDateIndo = (dateStr) => {
                             Live Sync
                         </span>
                     </div>
-                    <div class="flex items-center gap-3">
-                        <button @click="syncDataRealtime(false)" :disabled="isSyncing" type="button" title="Perbarui log sekarang"
-                            class="inline-flex items-center gap-1.5 text-xs text-slate-500 hover:text-emerald-600 dark:text-slate-400 dark:hover:text-emerald-400 font-semibold transition">
-                            <svg class="w-3.5 h-3.5" :class="{ 'animate-spin': isSyncing }" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>
-                            <span>{{ isSyncing ? 'Memperbarui...' : 'Sinkronkan' }}</span>
+                    <div class="flex items-center gap-2 flex-wrap">
+                        <!-- Quick Actions -->
+                        <button v-if="isOwner" @click="openImportModal" type="button"
+                            class="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-bold text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/60 hover:bg-emerald-100 border border-emerald-200 dark:border-emerald-800 rounded-lg transition" title="Import aktivitas dari Excel">
+                            <Upload class="w-3 h-3" />
+                            <span>Import</span>
                         </button>
+                        <button @click="exportMonthlyExcel" type="button"
+                            class="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-bold text-slate-700 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-lg transition" title="Unduh rekap bulanan Excel">
+                            <FileSpreadsheet class="w-3 h-3 text-emerald-600" />
+                            <span>Excel</span>
+                        </button>
+                        <button @click="exportMonthlyPdf" type="button"
+                            class="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-bold text-slate-700 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-lg transition" title="Cetak laporan bulanan PDF">
+                            <Printer class="w-3 h-3 text-blue-600" />
+                            <span>PDF</span>
+                        </button>
+
                         <div v-if="isPaginated" class="text-xs text-slate-400 font-medium">
-                            Halaman {{ activities.current_page }} dari {{ activities.last_page }} (Maks. 10 per hal)
+                            Hal {{ activities.current_page }} dari {{ activities.last_page }}
                         </div>
                     </div>
                 </div>
@@ -1304,8 +1514,15 @@ const formatDateIndo = (dateStr) => {
                     <table class="w-full text-left text-xs">
                         <thead class="bg-slate-50 dark:bg-slate-800/50 text-slate-500 dark:text-slate-400 font-bold uppercase tracking-wider border-b border-slate-100 dark:border-slate-800 text-[11px]">
                             <tr>
-                                <th v-if="!isOwner && !isSuperadmin" class="py-3.5 px-4 w-10 text-center">
-                                    <input type="checkbox" v-model="allSelected" class="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 cursor-pointer" />
+                                <th v-if="canValidate" class="py-3.5 px-4 w-10 text-center">
+                                    <input
+                                        ref="selectAllActivitiesCheckboxRef"
+                                        type="checkbox"
+                                        v-model="allSelected"
+                                        :disabled="pendingActivities.length === 0"
+                                        class="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer"
+                                        :title="pendingActivities.length === 0 ? 'Tidak ada aktivitas berstatus Menunggu untuk divalidasi' : (allSelected ? 'Batalkan pilihan semua' : 'Pilih semua aktivitas berstatus Menunggu (' + pendingActivities.length + ' item)')"
+                                    />
                                 </th>
                                 <th class="py-3.5 px-4">Waktu & Tanggal</th>
                                 <th class="py-3.5 px-4">Kategori & Lokasi</th>
@@ -1317,15 +1534,22 @@ const formatDateIndo = (dateStr) => {
                         </thead>
                         <tbody class="divide-y divide-slate-100 dark:divide-slate-800 text-slate-700 dark:text-slate-300">
                             <tr v-if="!activityList || activityList.length === 0">
-                                <td :colspan="isOwner ? 6 : (isSuperadmin ? 6 : 7)" class="py-12 text-center text-slate-400">
+                                <td :colspan="canValidate ? 7 : 6" class="py-12 text-center text-slate-400">
                                     <div class="text-sm font-semibold">Belum ada catatan aktivitas pada periode ini.</div>
                                     <p class="text-xs mt-1">{{ isOwner ? 'Klik tombol "Tambah Aktivitas Baru" di atas untuk mulai mencatat pekerjaan.' : 'Pegawai ini belum mengunggah laporan pekerjaan pada bulan terpilih.' }}</p>
                                 </td>
                             </tr>
                             <tr v-for="act in activityList" :key="act.id" class="hover:bg-slate-50/80 dark:hover:bg-slate-800/40 transition group">
-                                <!-- Checkbox for Kasi/Admin -->
-                                <td v-if="!isOwner && !isSuperadmin" class="py-4 px-4 text-center">
-                                    <input type="checkbox" :value="act.id" v-model="selectedIds" class="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 cursor-pointer" />
+                                <!-- Checkbox for Verifikator (Kasi) -->
+                                <td v-if="canValidate" class="py-4 px-4 text-center">
+                                    <input
+                                        type="checkbox"
+                                        :value="act.id"
+                                        v-model="selectedIds"
+                                        :disabled="(act.status_validasi || '').toLowerCase() !== 'menunggu'"
+                                        class="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer"
+                                        :title="(act.status_validasi || '').toLowerCase() === 'menunggu' ? 'Centang untuk validasi massal' : 'Aktivitas sudah ' + (act.status_validasi || '').toLowerCase() + ', tidak dapat dipilih lagi'"
+                                    />
                                 </td>
 
                                 <!-- Waktu & Tanggal -->
@@ -1389,13 +1613,13 @@ const formatDateIndo = (dateStr) => {
                                 <td class="py-4 px-4 whitespace-nowrap">
                                     <span class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold"
                                         :class="{
-                                            'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800': act.status_validasi === 'Disetujui',
+                                            'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800': ['Disetujui', 'Diterima'].includes(act.status_validasi),
                                              'bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800': act.status_validasi === 'Menunggu',
                                             'bg-rose-50 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800': act.status_validasi === 'Ditolak',
                                         }">
                                         <span class="w-1.5 h-1.5 rounded-full"
                                             :class="{
-                                                'bg-emerald-500': act.status_validasi === 'Disetujui',
+                                                'bg-emerald-500': ['Disetujui', 'Diterima'].includes(act.status_validasi),
                                                 'bg-amber-500 animate-pulse': act.status_validasi === 'Menunggu',
                                                 'bg-rose-500': act.status_validasi === 'Ditolak',
                                             }"></span>
@@ -1428,17 +1652,17 @@ const formatDateIndo = (dateStr) => {
                                         </button>
                                     </div>
 
-                                    <!-- Aksi untuk Admin / Kasi (TASK 16: QUICK-VALIDATE BUTTONS) -->
+                                    <!-- Aksi untuk Admin / Kasi / Kasudin (TASK 16: QUICK-VALIDATE BUTTONS) -->
                                     <div v-else class="flex items-center justify-center gap-1.5">
                                         <button @click="openDetailModal(act)" type="button" title="Lihat Detail Lengkap"
                                             class="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-800 transition">
                                             <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z"/></svg>
                                         </button>
 
-                                        <!-- OPSI VALIDASI HANYA MUNCUL KETIKA MASIH MENUNGGU -->
-                                        <template v-if="!isSuperadmin && act.status_validasi === 'Menunggu'">
+                                        <!-- OPSI VALIDASI HANYA MUNCUL KETIKA MASIH MENUNGGU DAN USER BERHAK VALIDASI (KASI) -->
+                                        <template v-if="canValidate && act.status_validasi === 'Menunggu'">
                                             <!-- One-Click Quick Approve -->
-                                            <button @click="quickValidateSingle(act, 'Disetujui')" type="button" title="Setujui Cepat"
+                                            <button @click="quickValidateSingle(act, 'Diterima')" type="button" title="Terima Cepat"
                                                 class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-bold bg-emerald-600 hover:bg-emerald-500 text-white shadow-sm transition cursor-pointer">
                                                 ✓ Setujui
                                             </button>
@@ -1450,11 +1674,14 @@ const formatDateIndo = (dateStr) => {
                                             </button>
                                         </template>
 
-                                        <!-- JIKA SUDAH DIVALIDASI: TOMBOL SEBALIKNYA MENGHILANG & STATUS TERKUNCI -->
-                                        <span v-else-if="!isSuperadmin && act.status_validasi === 'Disetujui'" class="text-xs font-bold text-emerald-600">
-                                            ✓ Disetujui
+                                        <!-- STATUS JIKA TIDAK BISA VALIDASI ATAU SUDAH SELESAI -->
+                                        <span v-else-if="act.status_validasi === 'Menunggu'" class="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-bold bg-amber-50 dark:bg-amber-950/50 text-amber-600 dark:text-amber-400 border border-amber-200 dark:border-amber-800">
+                                            Menunggu
                                         </span>
-                                        <span v-else-if="!isSuperadmin && act.status_validasi === 'Ditolak'" class="text-xs font-bold text-rose-600">
+                                        <span v-else-if="['Disetujui', 'Diterima'].includes(act.status_validasi)" class="text-xs font-bold text-emerald-600">
+                                            ✓ {{ act.status_validasi }}
+                                        </span>
+                                        <span v-else-if="act.status_validasi === 'Ditolak'" class="text-xs font-bold text-rose-600">
                                             ✕ Ditolak
                                         </span>
                                     </div>
@@ -1467,13 +1694,13 @@ const formatDateIndo = (dateStr) => {
                 <!-- Mobile Adaptive Cards Feed (Display on mobile screens) -->
                 <div class="block md:hidden p-3 sm:p-4 space-y-3 bg-slate-50/50 dark:bg-slate-950/20">
                     <!-- Mobile Select All Bar for Verifikator -->
-                    <div v-if="!isOwner && !isSuperadmin && activityList && activityList.length > 0"
+                    <div v-if="canValidate && pendingActivities.length > 0"
                         class="p-2.5 rounded-xl bg-white dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700 flex items-center justify-between text-xs shadow-2xs">
                         <label class="flex items-center gap-2 cursor-pointer font-medium text-slate-700 dark:text-slate-300">
                             <input type="checkbox" v-model="allSelected" class="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 cursor-pointer" />
-                            <span>Pilih Semua Halaman Ini</span>
+                            <span>Pilih Semua Menunggu ({{ pendingActivities.length }})</span>
                         </label>
-                        <span class="text-[11px] font-mono text-slate-500">{{ activityList.length }} Entri</span>
+                        <span class="text-[11px] font-mono text-slate-500">{{ selectedIds.length }} Terpilih</span>
                     </div>
 
                     <!-- Empty State Mobile -->
@@ -1491,8 +1718,15 @@ const formatDateIndo = (dateStr) => {
                         <!-- Top Header: Tanggal & Waktu + Status Badge -->
                         <div class="flex items-start justify-between gap-2">
                             <div class="flex items-start gap-2.5 min-w-0">
-                                <input v-if="!isOwner && !isSuperadmin" type="checkbox" :value="act.id" v-model="selectedIds"
-                                    class="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 cursor-pointer mt-0.5" />
+                                <input
+                                    v-if="canValidate"
+                                    type="checkbox"
+                                    :value="act.id"
+                                    v-model="selectedIds"
+                                    :disabled="(act.status_validasi || '').toLowerCase() !== 'menunggu'"
+                                    class="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer mt-0.5"
+                                    :title="(act.status_validasi || '').toLowerCase() === 'menunggu' ? 'Centang untuk validasi massal' : 'Sudah ' + (act.status_validasi || '').toLowerCase() + ', tidak dapat dipilih lagi'"
+                                />
                                 <div class="min-w-0">
                                     <div class="font-bold text-xs text-slate-900 dark:text-slate-100 flex items-center gap-1.5 flex-wrap">
                                         <span>{{ formatDateIndo(act.tanggal) }}</span>
@@ -1507,13 +1741,13 @@ const formatDateIndo = (dateStr) => {
                             <!-- Status Badge -->
                             <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold flex-shrink-0"
                                 :class="{
-                                    'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800': act.status_validasi === 'Disetujui',
+                                    'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800': ['Disetujui', 'Diterima'].includes(act.status_validasi),
                                     'bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800': act.status_validasi === 'Menunggu',
                                     'bg-rose-50 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800': act.status_validasi === 'Ditolak',
                                 }">
                                 <span class="w-1.5 h-1.5 rounded-full"
                                     :class="{
-                                        'bg-emerald-500': act.status_validasi === 'Disetujui',
+                                        'bg-emerald-500': ['Disetujui', 'Diterima'].includes(act.status_validasi),
                                         'bg-amber-500 animate-pulse': act.status_validasi === 'Menunggu',
                                         'bg-rose-500': act.status_validasi === 'Ditolak',
                                     }"></span>
@@ -1588,7 +1822,7 @@ const formatDateIndo = (dateStr) => {
                                 </button>
                             </template>
 
-                            <!-- Kasi / Admin Actions -->
+                            <!-- Kasi / Admin / Kasudin Actions -->
                             <template v-else>
                                 <button @click="openDetailModal(act)" type="button"
                                     class="py-2 px-3 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 transition flex items-center justify-center gap-1.5 active:scale-95">
@@ -1596,8 +1830,8 @@ const formatDateIndo = (dateStr) => {
                                     <span>Detail</span>
                                 </button>
 
-                                <div v-if="!isSuperadmin && act.status_validasi === 'Menunggu'" class="flex items-center gap-1.5 flex-1 justify-end">
-                                    <button @click="quickValidateSingle(act, 'Disetujui')" type="button"
+                                <div v-if="canValidate && act.status_validasi === 'Menunggu'" class="flex items-center gap-1.5 flex-1 justify-end">
+                                    <button @click="quickValidateSingle(act, 'Diterima')" type="button"
                                         class="py-2 px-3.5 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-500 text-white shadow-2xs transition flex items-center gap-1 active:scale-95">
                                         ✓ Setujui
                                     </button>
@@ -1606,8 +1840,12 @@ const formatDateIndo = (dateStr) => {
                                         ✕ Tolak
                                     </button>
                                 </div>
-                                <div v-else-if="!isSuperadmin" class="text-xs font-bold" :class="act.status_validasi === 'Disetujui' ? 'text-emerald-600' : 'text-rose-600'">
-                                    {{ act.status_validasi === 'Disetujui' ? '✓ Telah Disetujui' : '✕ Telah Ditolak' }}
+                                <div v-else class="text-xs font-bold ml-auto" :class="{
+                                    'text-amber-600 dark:text-amber-400': act.status_validasi === 'Menunggu',
+                                    'text-emerald-600': ['Disetujui', 'Diterima'].includes(act.status_validasi),
+                                    'text-rose-600': act.status_validasi === 'Ditolak'
+                                }">
+                                    {{ act.status_validasi || 'Status -' }}
                                 </div>
                             </template>
                         </div>
@@ -1738,18 +1976,21 @@ const formatDateIndo = (dateStr) => {
                             <span>{{ previewActivity.status_validasi === 'Ditolak' ? 'Perbaiki (Edit) Aktivitas' : 'Edit Aktivitas' }}</span>
                         </button>
                     </div>
-                    <!-- Quick actions in detail modal for Admin/Kasi -->
+                    <!-- Quick actions in detail modal for Admin/Kasi/Kasudin -->
                     <div v-else-if="!isOwner" class="flex items-center gap-2">
-                        <template v-if="previewActivity.status_validasi === 'Menunggu'">
+                        <template v-if="canValidate && previewActivity.status_validasi === 'Menunggu'">
                             <button @click="openRejectPrompt(previewActivity)" type="button" class="px-3.5 py-2 text-xs font-bold bg-rose-600 text-white rounded-xl shadow-sm hover:bg-rose-500 cursor-pointer">
                                 ✕ Tolak
                             </button>
-                            <button @click="quickValidateSingle(previewActivity, 'Disetujui')" type="button" class="px-4 py-2 text-xs font-bold bg-emerald-600 text-white rounded-xl shadow-sm hover:bg-emerald-500 cursor-pointer">
+                            <button @click="quickValidateSingle(previewActivity, 'Diterima')" type="button" class="px-4 py-2 text-xs font-bold bg-emerald-600 text-white rounded-xl shadow-sm hover:bg-emerald-500 cursor-pointer">
                                 ✓ Setujui
                             </button>
                         </template>
-                        <span v-else-if="previewActivity.status_validasi === 'Disetujui'" class="text-xs font-bold text-emerald-600 flex items-center gap-1">
-                            ✓ Telah Disetujui (Terkunci)
+                        <span v-else-if="previewActivity.status_validasi === 'Menunggu'" class="text-xs font-bold text-amber-600 flex items-center gap-1">
+                            ⏳ Status: Menunggu Validasi Kasi
+                        </span>
+                        <span v-else-if="['Disetujui', 'Diterima'].includes(previewActivity.status_validasi)" class="text-xs font-bold text-emerald-600 flex items-center gap-1">
+                            {{ previewActivity.status_validasi }} (Terkunci)
                         </span>
                         <span v-else-if="previewActivity.status_validasi === 'Ditolak'" class="text-xs font-bold text-rose-600 flex items-center gap-1">
                             ✕ Telah Ditolak (Menunggu Revisi PJLP)
@@ -1855,6 +2096,145 @@ const formatDateIndo = (dateStr) => {
                     title="Foto Selanjutnya">
                     ›
                 </button>
+            </div>
+        </div>
+
+        <!-- ===================================== -->
+        <!-- MODAL IMPORT EXCEL AKTIVITAS -->
+        <!-- ===================================== -->
+        <div v-if="showImportModal" class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm overflow-y-auto">
+            <div class="bg-white dark:bg-slate-900 rounded-3xl max-w-xl w-full p-6 shadow-2xl border border-slate-200 dark:border-slate-800 space-y-4 my-8 animate-in fade-in zoom-in-95 duration-200">
+                <!-- Header Modal -->
+                <div class="flex items-center justify-between pb-3 border-b border-slate-100 dark:border-slate-800">
+                    <div class="flex items-center gap-2.5">
+                        <div class="w-10 h-10 rounded-2xl bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 flex items-center justify-center border border-emerald-200/60 dark:border-emerald-800/60">
+                            <Upload class="w-5 h-5" />
+                        </div>
+                        <div>
+                            <h4 class="font-bold text-base text-slate-900 dark:text-slate-100">
+                                Import Aktivitas dari Excel
+                            </h4>
+                            <p class="text-xs text-slate-500">
+                                Unggah berkas Excel untuk mencatat aktivitas harian secara massal
+                            </p>
+                        </div>
+                    </div>
+                    <button @click="closeImportModal" :disabled="isUploadingImport" type="button"
+                        class="w-8 h-8 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 flex items-center justify-center transition disabled:opacity-50">
+                        <X class="w-4 h-4" />
+                    </button>
+                </div>
+
+                <!-- Template Download Card -->
+                <div class="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700/80 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div class="flex items-center gap-2.5">
+                        <div class="w-8 h-8 rounded-xl bg-teal-50 dark:bg-teal-950/60 text-teal-600 dark:text-teal-400 flex items-center justify-center flex-shrink-0">
+                            <FileSpreadsheet class="w-4 h-4" />
+                        </div>
+                        <div>
+                            <div class="text-xs font-bold text-slate-800 dark:text-slate-200">Gunakan Format Template Resmi</div>
+                            <div class="text-[11px] text-slate-500">Pastikan urutan kolom sesuai template agar data terbaca sempurna.</div>
+                        </div>
+                    </div>
+                    <button @click="downloadTemplateExcel" type="button"
+                        class="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-bold text-white bg-slate-800 hover:bg-slate-700 dark:bg-slate-700 dark:hover:bg-slate-600 rounded-xl shadow-xs transition flex-shrink-0">
+                        <Download class="w-3.5 h-3.5" />
+                        <span>Unduh Template</span>
+                    </button>
+                </div>
+
+                <!-- Drag & Drop Zone -->
+                <div>
+                    <input ref="importFileInputRef" type="file" accept=".xlsx,.xls" class="hidden" @change="handleImportFileSelect" />
+
+                    <div v-if="!importFile"
+                        @dragover.prevent="isDraggingImport = true"
+                        @dragleave.prevent="isDraggingImport = false"
+                        @drop.prevent="handleImportDrop"
+                        @click="importFileInputRef?.click()"
+                        class="border-2 border-dashed rounded-2xl p-6 text-center cursor-pointer transition flex flex-col items-center justify-center gap-2"
+                        :class="isDraggingImport ? 'border-emerald-500 bg-emerald-50/50 dark:bg-emerald-950/20' : 'border-slate-300 dark:border-slate-700 hover:border-emerald-400 dark:hover:border-emerald-600 bg-slate-50/50 dark:bg-slate-800/30'">
+                        <div class="w-12 h-12 rounded-2xl bg-emerald-100/60 dark:bg-emerald-950/80 text-emerald-600 dark:text-emerald-400 flex items-center justify-center">
+                            <Upload class="w-6 h-6" />
+                        </div>
+                        <div>
+                            <div class="text-xs font-bold text-slate-800 dark:text-slate-200">
+                                Klik untuk memilih berkas atau seret file ke sini
+                            </div>
+                            <div class="text-[11px] text-slate-400 mt-0.5">
+                                Mendukung berkas .xlsx atau .xls (Maks. 5 MB, maks. 200 baris)
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Selected File Preview -->
+                    <div v-else class="p-3.5 rounded-2xl bg-emerald-50/60 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 flex items-center justify-between gap-3">
+                        <div class="flex items-center gap-3 min-w-0">
+                            <div class="w-10 h-10 rounded-xl bg-emerald-100 dark:bg-emerald-900/60 text-emerald-700 dark:text-emerald-300 flex items-center justify-center flex-shrink-0">
+                                <FileSpreadsheet class="w-5 h-5" />
+                            </div>
+                            <div class="min-w-0">
+                                <div class="text-xs font-bold text-slate-800 dark:text-slate-200 truncate">{{ importFileName }}</div>
+                                <div class="text-[11px] text-emerald-700 dark:text-emerald-400 font-medium">{{ importFileSize }} • Siap diimport</div>
+                            </div>
+                        </div>
+                        <button @click="removeSelectedImportFile" :disabled="isUploadingImport" type="button"
+                            class="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition" title="Hapus file terpilih">
+                            <X class="w-4 h-4" />
+                        </button>
+                    </div>
+                </div>
+
+                <!-- Helper Accordion: Daftar Kategori Resmi Seksi -->
+                <div class="rounded-2xl border border-slate-200/80 dark:border-slate-800 overflow-hidden">
+                    <button @click="showCategoryListInModal = !showCategoryListInModal" type="button"
+                        class="w-full px-4 py-2.5 bg-slate-50 dark:bg-slate-800/50 flex items-center justify-between text-xs font-bold text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition">
+                        <span class="flex items-center gap-2">
+                            <Info class="w-3.5 h-3.5 text-blue-500" />
+                            <span>Daftar Kategori Resmi Seksi Anda ({{ availableCategories.length }})</span>
+                        </span>
+                        <component :is="showCategoryListInModal ? ChevronUp : ChevronDown" class="w-4 h-4 text-slate-400" />
+                    </button>
+                    <div v-if="showCategoryListInModal" class="p-3.5 bg-white dark:bg-slate-900 max-h-48 overflow-y-auto space-y-1.5 border-t border-slate-100 dark:border-slate-800 text-xs">
+                        <p class="text-[11px] text-slate-400 mb-2">Salin persis nama kategori di bawah ini ke kolom <strong>Kategori</strong> pada Excel:</p>
+                        <div class="flex flex-wrap gap-1.5">
+                            <span v-for="cat in availableCategories" :key="cat"
+                                class="inline-block px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700">
+                                {{ cat }}
+                            </span>
+                            <span v-for="lib in ['Hari Libur', 'Sakit', 'Izin', 'Cuti']" :key="lib"
+                                class="inline-block px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800">
+                                {{ lib }}
+                            </span>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Error Messages Box -->
+                <div v-if="importErrorsList.length > 0" class="p-4 rounded-2xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-900 space-y-2">
+                    <div class="flex items-center gap-2 text-xs font-bold text-rose-700 dark:text-rose-400">
+                        <AlertCircle class="w-4 h-4 flex-shrink-0" />
+                        <span>Ditemukan {{ importErrorsList.length }} Catatan Kesalahan Data:</span>
+                    </div>
+                    <ul class="max-h-36 overflow-y-auto space-y-1 pl-5 list-disc text-xs text-rose-600 dark:text-rose-300">
+                        <li v-for="(err, eIdx) in importErrorsList" :key="eIdx" class="leading-relaxed">
+                            {{ err }}
+                        </li>
+                    </ul>
+                </div>
+
+                <!-- Footer Modal -->
+                <div class="flex items-center justify-end gap-2.5 pt-3 border-t border-slate-100 dark:border-slate-800">
+                    <button @click="closeImportModal" :disabled="isUploadingImport" type="button"
+                        class="px-4 py-2 text-xs font-bold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl transition disabled:opacity-50">
+                        Batal
+                    </button>
+                    <button @click="submitImportExcel" :disabled="!importFile || isUploadingImport" type="button"
+                        class="inline-flex items-center gap-2 px-5 py-2.5 text-xs font-bold text-white bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 rounded-xl shadow-md shadow-emerald-600/20 disabled:opacity-50 transition cursor-pointer">
+                        <svg v-if="isUploadingImport" class="w-3.5 h-3.5 animate-spin" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>
+                        <span>{{ isUploadingImport ? 'Sedang Mengimport...' : 'Mulai Import Data' }}</span>
+                    </button>
+                </div>
             </div>
         </div>
     </AuthenticatedLayout>

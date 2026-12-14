@@ -1,5 +1,5 @@
 <script setup>
-import { ref, computed } from 'vue';
+import { ref, computed, onMounted, onUnmounted } from 'vue';
 import AuthenticatedLayout from '@/Layouts/AuthenticatedLayout.vue';
 import { Head, router, useForm } from '@inertiajs/vue3';
 
@@ -266,6 +266,40 @@ const formatSeksi = (val) => {
     if (/^pimpinan$/i.test(s)) return 'Pimpinan';
     return s.replace(/^Seksi\s+/i, '');
 };
+
+// Background Auto-Sync every 10 seconds
+let autoSyncTimer = null;
+let handleVisibilityChange = null;
+let handleFocus = null;
+
+const triggerRealtimeSync = () => {
+    if (showModal.value || showPasswordModal.value || showUserDrawer.value || form.processing) return;
+    router.reload({
+        only: ['users'],
+        preserveScroll: true,
+        preserveState: true,
+    });
+};
+
+onMounted(() => {
+    // Pembaruan daftar dipicu dari tombol header.
+
+    handleVisibilityChange = () => {
+        if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+            triggerRealtimeSync();
+        }
+    };
+    handleFocus = () => {
+        triggerRealtimeSync();
+    };
+
+});
+
+onUnmounted(() => {
+    if (autoSyncTimer) clearInterval(autoSyncTimer);
+    if (handleVisibilityChange) document.removeEventListener('visibilitychange', handleVisibilityChange);
+    if (handleFocus) window.removeEventListener('focus', handleFocus);
+});
 </script>
 
 <template>

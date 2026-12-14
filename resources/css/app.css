@@ -21,6 +21,17 @@
     scrollbar-color: #cbd5e1 transparent;
 }
 
+/* Memastikan input kalender month dan date interaktif & langsung membuka picker */
+input[type="month"],
+input[type="date"] {
+    cursor: pointer;
+}
+
+input[type="month"]::-webkit-calendar-picker-indicator,
+input[type="date"]::-webkit-calendar-picker-indicator {
+    cursor: pointer;
+}
+
 /* ============================================================ */
 /* PRINT STYLES FOR CLEAN OFFICIAL GOVERNMENT PDF / PRINTS      */
 /* ============================================================ */

@@ -219,10 +219,6 @@ const formatDateTime = (dateStr) => {
                                 <span class="font-bold text-slate-900 text-sm select-all">{{ submission.registration_code }}</span>
                             </div>
                             <div>
-                                <span class="text-slate-400 text-[11px] block font-sans">Username Diajukan:</span>
-                                <span class="font-bold text-slate-900 text-sm select-all">{{ submission.username }}</span>
-                            </div>
-                            <div>
                                 <span class="text-slate-400 text-[11px] block font-sans">Nama Lengkap:</span>
                                 <span class="font-semibold text-slate-800 font-sans">{{ submission.nama_lengkap }}</span>
                             </div>
@@ -234,7 +230,7 @@ const formatDateTime = (dateStr) => {
                                 <span class="text-slate-400 text-[11px] block font-sans">Seksi Penempatan:</span>
                                 <span class="font-medium text-slate-800 font-sans">{{ submission.seksi }}</span>
                             </div>
-                            <div>
+                            <div class="sm:col-span-2">
                                 <span class="text-slate-400 text-[11px] block font-sans">Posisi Pekerjaan:</span>
                                 <span class="font-medium text-slate-800 font-sans">{{ submission.posisi_pekerjaan }}</span>
                             </div>
@@ -291,8 +287,8 @@ const formatDateTime = (dateStr) => {
                 </div>
             </div>
 
-            <!-- Tombol Navigasi Bawah -->
-            <div class="flex items-center justify-center gap-4 text-xs pt-2">
+            <!-- Tombol Navigasi Bawah (Hanya tampil jika belum approved agar tidak duplikasi dengan tombol masuk utama) -->
+            <div v-if="!submission || submission.status !== 'approved'" class="flex items-center justify-center gap-4 text-xs pt-2">
                 <Link
                     :href="route('login')"
                     class="text-slate-600 hover:text-slate-900 font-semibold flex items-center gap-1.5 transition"

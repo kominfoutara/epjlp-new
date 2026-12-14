@@ -228,6 +228,28 @@
         </tfoot>
     </table>
 
+    @php $formatDuration = fn ($seconds) => sprintf('%02d:%02d:%02d', intdiv($seconds, 3600), intdiv($seconds % 3600, 60), $seconds % 60); @endphp
+    <h3>Ringkasan Absensi dan Pengurangan</h3>
+    <p style="font-size: 9px; margin: 0 0 6px;">Terlambat sebelum saldo lembur dipakai; alpa dalam hari; saldo lembur adalah sisa akhir bulan. Total pengurangan sudah memperhitungkan saldo yang dipakai, pulang cepat, dan jam kerja pada hari alpa. Durasi dalam jam:menit:detik.</p>
+    <table class="data-table">
+        <thead><tr><th>Nama</th><th>Total Terlambat</th><th>Total Alpa (Hari)</th><th>Sisa Saldo Lembur</th><th>Total Pengurangan</th></tr></thead>
+        <tbody>
+        @foreach($recap as $row)
+            @php $t = $calculations[$row['user_id']]['totals']; @endphp
+            <tr><td>{{ $row['nama_lengkap'] }}</td><td class="text-center">{{ $formatDuration($t['late']) }}</td><td class="text-center">{{ $t['missing'] }}</td><td class="text-center">{{ $formatDuration($t['compensation_balance']) }}</td><td class="text-center">{{ $formatDuration($t['total_deduction']) }}</td></tr>
+        @endforeach
+        </tbody>
+    </table>
+
+    @if($recap->count() === 1)
+        <h3>Rincian Harian</h3>
+        <table class="data-table"><thead><tr><th>Tanggal</th><th>Jadwal</th><th>Scan Masuk</th><th>Scan Pulang</th><th>Terlambat</th><th>Pulang Cepat</th><th>Lembur</th><th>Saldo Dialokasikan</th><th>Sisa Alokasi Bulan</th><th>Pengurangan</th><th>Potong Absen</th><th>Keterangan</th></tr></thead><tbody>
+        @foreach($calculations[$recap->first()['user_id']]['days'] as $day)
+            <tr><td>{{ $day['date'] }}</td><td>{{ $day['schedule'] }}</td><td>{{ $day['scan_in'] ?: '-' }}</td><td>{{ $day['scan_out'] ?: '-' }}</td><td>{{ $day['late'] }}</td><td>{{ $day['early'] }}</td><td>{{ $day['compensation'] }}</td><td>{{ $day['compensation_used'] }}</td><td>{{ $day['compensation_balance'] }}</td><td>{{ $day['time_deduction'] }}</td><td>{{ $day['absence_deduction'] }}</td><td>{{ $day['status'] }}</td></tr>
+        @endforeach
+        </tbody></table>
+    @endif
+
     <div class="signature-section">
         <table>
             <tr>

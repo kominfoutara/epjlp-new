@@ -106,7 +106,7 @@ const updatePassword = () => {
             <div class="flex items-center gap-4 pt-2">
                 <PrimaryButton
                     :disabled="form.processing"
-                    class="px-4 py-2 text-xs font-bold bg-blue-600 hover:bg-blue-500 rounded-lg shadow-xs"
+                    class="px-4 py-2 text-xs font-bold bg-blue-600 hover:bg-blue-700 rounded-xl shadow-xs"
                 >
                     {{ form.processing ? 'Menyimpan...' : 'Perbarui Kata Sandi' }}
                 </PrimaryButton>

@@ -46,6 +46,22 @@ class HandleInertiaRequests extends Middleware
             'pendingSubmissionsCount' => fn () => $request->user() && $request->user()->isSuperadmin()
                 ? \App\Models\RegistrationSubmission::where('status', 'pending')->count()
                 : 0,
+            'pendingActivitiesCount' => fn () => $request->user() ? (
+                $request->user()->isKasi()
+                    ? \App\Models\Activity::whereHas('user', fn($q) => $q->where('seksi', $request->user()->seksi))->menunggu()->count()
+                    : ($request->user()->isSuperadmin() || $request->user()->isKasudin()
+                        ? \App\Models\Activity::menunggu()->count()
+                        : \App\Models\Activity::where('user_id', $request->user()->id)->menunggu()->count()
+                    )
+            ) : 0,
+            'pendingDinasLuarCount' => fn () => $request->user() ? (
+                $request->user()->isKasi()
+                    ? \App\Models\DinasLuar::whereHas('user', fn($q) => $q->where('seksi', $request->user()->seksi))->menunggu()->count()
+                    : ($request->user()->isSuperadmin() || $request->user()->isKasudin()
+                        ? \App\Models\DinasLuar::menunggu()->count()
+                        : \App\Models\DinasLuar::where('user_id', $request->user()->id)->menunggu()->count()
+                    )
+            ) : 0,
         ];
     }
 }

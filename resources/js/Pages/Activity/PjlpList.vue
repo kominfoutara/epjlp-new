@@ -2,6 +2,7 @@
 import { ref, computed, onMounted, onUnmounted, watch } from 'vue';
 import AuthenticatedLayout from '@/Layouts/AuthenticatedLayout.vue';
 import { Head, router, Link, usePage } from '@inertiajs/vue3';
+import ActivityExportModal from '@/Components/ActivityExportModal.vue';
 
 const props = defineProps({
     pjlpUsers: Array,
@@ -11,8 +12,37 @@ const props = defineProps({
 const page = usePage();
 const currentUser = computed(() => page.props.auth?.user || {});
 const isSuperadmin = computed(() => currentUser.value.role === 'Superadmin');
+const isKasudin = computed(() => currentUser.value.role === 'Kasudin');
+const canValidate = computed(() => !isSuperadmin.value && !isKasudin.value);
 
 const filterMonth = ref(props.filters.bulan || new Date().toISOString().slice(0, 7));
+const parseFilterMonth = (val) => (val && val.includes('-') ? val.split('-')[1] : String(new Date().getMonth() + 1).padStart(2, '0'));
+const parseFilterYear = (val) => (val && val.includes('-') ? val.split('-')[0] : String(new Date().getFullYear()));
+
+const selectedMonth = ref(parseFilterMonth(filterMonth.value));
+const selectedYear = ref(parseFilterYear(filterMonth.value));
+
+const monthsList = [
+    { value: '01', label: 'Januari' },
+    { value: '02', label: 'Februari' },
+    { value: '03', label: 'Maret' },
+    { value: '04', label: 'April' },
+    { value: '05', label: 'Mei' },
+    { value: '06', label: 'Juni' },
+    { value: '07', label: 'Juli' },
+    { value: '08', label: 'Agustus' },
+    { value: '09', label: 'September' },
+    { value: '10', label: 'Oktober' },
+    { value: '11', label: 'November' },
+    { value: '12', label: 'Desember' },
+];
+const curYearNow = new Date().getFullYear();
+const availableYears = [curYearNow - 2, curYearNow - 1, curYearNow, curYearNow + 1];
+
+const onPeriodFilterChange = () => {
+    filterMonth.value = `${selectedYear.value}-${selectedMonth.value}`;
+    applyFilter();
+};
 const search = ref(props.filters.search || '');
 const currentStatus = computed(() => props.filters?.status || '');
 
@@ -48,18 +78,13 @@ watch(() => props.pjlpUsers, (newVal) => {
 
 onMounted(() => {
     // Polling setiap 5 detik agar data aktivitas baru dari PJLP langsung muncul realtime di Kasi
-    pollInterval = setInterval(() => {
-        if (document.visibilityState === 'visible') {
-            refreshData(false);
-        }
-    }, 5000);
+    // Daftar PJLP diperbarui lewat tombol header atau tombol lokal.
 
-    window.addEventListener('visibilitychange', handleVisibilityChange);
     window.addEventListener('keydown', handleKeydown);
 });
 
 const handleVisibilityChange = () => {
-    if (document.visibilityState === 'visible') {
+    if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
         refreshData(false);
     }
 };
@@ -77,6 +102,8 @@ const handleKeydown = (e) => {
 onUnmounted(() => {
     if (pollInterval) clearInterval(pollInterval);
     window.removeEventListener('visibilitychange', handleVisibilityChange);
+    window.removeEventListener('focus', handleVisibilityChange);
+    window.removeEventListener('app-notification-received', () => refreshData(false));
     window.removeEventListener('keydown', handleKeydown);
 });
 
@@ -89,25 +116,17 @@ const applyFilter = (statusOverride) => {
     }, { preserveState: true, replace: true });
 };
 
-// Fitur Export Rekap Aktivitas Excel & PDF untuk Kasi / Admin
-const getExportQueryString = () => {
-    const params = new URLSearchParams();
-    if (filterMonth.value) params.append('bulan', filterMonth.value);
-    if (search.value) params.append('search', search.value);
-    if (currentStatus.value) params.append('status', currentStatus.value);
-    return params.toString();
+// Fitur Export Rekap Aktivitas Excel & PDF untuk Kasi / Admin dengan Modal Pemilihan Tanggal
+const showExportModal = ref(false);
+const exportModalFormat = ref('excel');
+
+const openExportModal = (fmt = 'excel') => {
+    exportModalFormat.value = fmt;
+    showExportModal.value = true;
 };
 
-const exportExcel = () => {
-    const qs = getExportQueryString();
-    const url = route('activity.export.excel') + (qs ? `?${qs}` : '');
-    window.open(url, '_blank');
-};
-
-const exportPdf = () => {
-    const qs = getExportQueryString();
-    const url = route('activity.export.pdf') + (qs ? `?${qs}` : '');
-    window.open(url, '_blank');
+const onExportSuccess = (payload) => {
+    triggerToast(`Rekap Aktivitas format ${payload.format.toUpperCase()} berhasil diunduh.`, 'success');
 };
 
 // Summary metrics across all PJLP
@@ -143,7 +162,8 @@ const getUserStatus = (user) => {
         return { label: 'Ditolak', type: 'ditolak' };
     }
     if (Number(user.disetujui || 0) > 0 && Number(user.ditolak || 0) === 0) {
-        return { label: 'Disetujui', type: 'disetujui' };
+        const statuses = [...new Set((user.activities || []).map(a => a.status_validasi))];
+        return { label: statuses.length === 1 ? statuses[0] : 'Tervalidasi', type: 'disetujui' };
     }
     return { label: `Sebagian (${user.disetujui}/${user.total_aktivitas})`, type: 'sebagian' };
 };
@@ -170,7 +190,7 @@ const closeValidationModal = () => {
 const updateUserCounters = (u) => {
     if (!u || !u.activities) return;
     u.menunggu = u.activities.filter(a => a.status_validasi === 'Menunggu').length;
-    u.disetujui = u.activities.filter(a => a.status_validasi === 'Disetujui').length;
+    u.disetujui = u.activities.filter(a => ['Disetujui', 'Diterima'].includes(a.status_validasi)).length;
     u.ditolak = u.activities.filter(a => a.status_validasi === 'Ditolak').length;
     u.total_aktivitas = u.activities.length;
 };
@@ -195,7 +215,7 @@ const validateSingleActivity = (act, status) => {
         preserveState: true,
         only: ['pjlpUsers'],
         onSuccess: () => {
-            triggerToast(`Aktivitas berhasil ${status === 'Disetujui' ? 'disetujui' : 'ditolak'}.`, 'success');
+            triggerToast(`Aktivitas berhasil ${status === 'Diterima' ? 'diterima' : 'ditolak'}.`, 'success');
         },
         onError: () => {
             act.status_validasi = oldStatus;
@@ -217,19 +237,19 @@ const approveAllPending = (user) => {
     if (pending.length === 0) return;
 
     const ids = pending.map(a => a.id);
-    pending.forEach(a => { a.status_validasi = 'Disetujui'; });
+    pending.forEach(a => { a.status_validasi = 'Diterima'; });
     updateUserCounters(user);
 
     router.post(route('activity.validate-checkbox'), {
         activity_ids: ids,
-        status: 'Disetujui',
-        catatan: 'Disetujui massal melalui Lembar Validasi Aktivitas',
+        status: 'Diterima',
+        catatan: 'Diterima massal melalui Lembar Validasi Aktivitas',
     }, {
         preserveScroll: true,
         preserveState: true,
         only: ['pjlpUsers'],
         onSuccess: () => {
-            triggerToast(`${ids.length} aktivitas berhasil divalidasi (Disetujui).`, 'success');
+            triggerToast(`${ids.length} aktivitas berhasil divalidasi (Diterima).`, 'success');
         },
         onError: () => {
             triggerToast('Gagal memvalidasi aktivitas massal.', 'error');
@@ -391,7 +411,7 @@ const formatTimeShort = (timeStr) => {
                 </div>
 
                 <div class="bg-white dark:bg-slate-900 p-5 rounded-2xl border border-emerald-200/60 dark:border-emerald-800/40 shadow-sm">
-                    <div class="text-[11px] font-bold text-emerald-600 dark:text-emerald-400 uppercase tracking-wider">Aktivitas Disetujui</div>
+                    <div class="text-[11px] font-bold text-emerald-600 dark:text-emerald-400 uppercase tracking-wider">Aktivitas Diterima</div>
                     <div class="text-3xl font-black text-emerald-600 dark:text-emerald-400 mt-2">{{ statsSummary.totalDisetujui }}</div>
                     <div class="text-xs text-emerald-600/70 mt-1">Tervalidasi atasan</div>
                 </div>
@@ -407,9 +427,23 @@ const formatTimeShort = (timeStr) => {
             <div class="bg-white dark:bg-slate-900 p-5 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                 <div class="flex flex-wrap items-center gap-3 flex-1">
                     <div>
-                        <label class="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">Periode Bulan</label>
-                        <input type="month" v-model="filterMonth" @change="applyFilter()"
-                            class="rounded-xl border-slate-300 dark:border-slate-700 dark:bg-slate-800 text-xs font-bold text-slate-800 dark:text-slate-200 focus:ring-emerald-500 shadow-sm px-3.5 py-2 cursor-pointer" />
+                        <label class="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5 select-none">Periode Bulan</label>
+                        <div class="flex items-center gap-2">
+                            <select
+                                v-model="selectedMonth"
+                                @change="onPeriodFilterChange"
+                                class="rounded-xl border-slate-300 dark:border-slate-700 dark:bg-slate-800 text-xs font-bold text-slate-800 dark:text-slate-200 focus:ring-emerald-500 shadow-sm px-3 py-2 cursor-pointer"
+                            >
+                                <option v-for="m in monthsList" :key="m.value" :value="m.value">{{ m.label }}</option>
+                            </select>
+                            <select
+                                v-model="selectedYear"
+                                @change="onPeriodFilterChange"
+                                class="rounded-xl border-slate-300 dark:border-slate-700 dark:bg-slate-800 text-xs font-bold text-slate-800 dark:text-slate-200 focus:ring-emerald-500 shadow-sm px-3 py-2 cursor-pointer"
+                            >
+                                <option v-for="y in availableYears" :key="y" :value="String(y)">{{ y }}</option>
+                            </select>
+                        </div>
                     </div>
 
                     <div class="flex-1 max-w-md">
@@ -436,27 +470,17 @@ const formatTimeShort = (timeStr) => {
                     </div>
                 </div>
 
-                <!-- Export Rekap Buttons (Excel & PDF) -->
+                <!-- Tarik Data Rekap Aktivitas (Membuka Pop-up Pilih Format Excel/PDF & Rentang Tanggal) -->
                 <div class="flex flex-wrap items-center gap-2.5 self-start sm:self-end">
-                    <!-- Tombol Export Excel -->
-                    <button @click="exportExcel" type="button"
-                        class="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-700 active:bg-emerald-800 text-white shadow-xs shadow-emerald-600/20 transition cursor-pointer"
-                        title="Unduh Rekap Aktivitas Pegawai dalam Format Excel (.xlsx)">
-                        <svg class="w-4 h-4 text-emerald-100" fill="currentColor" viewBox="0 0 24 24">
-                            <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8l-6-6zM6 20V4h7v5h5v11H6zm10.7-5.5l-1.8 2.7 1.9 2.8h-1.5l-1.2-1.8-1.2 1.8h-1.5l1.9-2.8-1.8-2.7h1.5l1.1 1.7 1.1-1.7h1.6z"/>
+                    <button @click="openExportModal()" type="button"
+                        aria-haspopup="dialog"
+                        :aria-expanded="showExportModal"
+                        class="inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-700 active:bg-emerald-800 text-white shadow-xs shadow-emerald-600/20 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 focus-visible:ring-offset-2 dark:focus-visible:ring-offset-slate-900 transition cursor-pointer"
+                        title="Tarik data rekap aktivitas pegawai (pilih format Excel atau PDF serta rentang tanggal)">
+                        <svg class="w-4 h-4 text-emerald-100" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"/>
                         </svg>
-                        <span>Export Excel</span>
-                    </button>
-
-                    <!-- Tombol Export PDF -->
-                    <button @click="exportPdf" type="button"
-                        class="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-bold bg-rose-600 hover:bg-rose-700 active:bg-rose-800 text-white shadow-xs shadow-rose-600/20 transition cursor-pointer"
-                        title="Unduh Rekap Aktivitas Pegawai dalam Format PDF (.pdf)">
-                        <svg class="w-4 h-4 text-rose-100" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M7 21h10a2 2 0 002-2V9.414a1 1 0 00-.293-.707l-5.414-5.414A1 1 0 0012.586 3H7a2 2 0 00-2 2v14a2 2 0 002 2z"/>
-                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 13h6m-6 4h4"/>
-                        </svg>
-                        <span>Export PDF</span>
+                        <span>Tarik Data</span>
                     </button>
                 </div>
             </div>
@@ -552,7 +576,7 @@ const formatTimeShort = (timeStr) => {
                                     <span v-else-if="getUserStatus(user).type === 'disetujui'"
                                         class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800 shadow-xs">
                                         <svg class="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M5 13l4 4L19 7"/></svg>
-                                        <span>Disetujui</span>
+                                        <span>{{ getUserStatus(user).label }}</span>
                                     </span>
 
                                     <!-- Status: Ditolak -->
@@ -628,7 +652,7 @@ const formatTimeShort = (timeStr) => {
                             </span>
                             <span v-else-if="getUserStatus(user).type === 'disetujui'"
                                 class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800 shadow-2xs flex-shrink-0">
-                                <span>✓ Disetujui</span>
+                                <span>✓ {{ getUserStatus(user).label }}</span>
                             </span>
                             <span v-else-if="getUserStatus(user).type === 'ditolak'"
                                 class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-rose-50 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300 border border-rose-300 dark:border-rose-800 shadow-2xs flex-shrink-0">
@@ -712,7 +736,7 @@ const formatTimeShort = (timeStr) => {
                         </span>
                         <span class="text-slate-300 dark:text-slate-700">|</span>
                         <span class="text-emerald-600 font-bold">
-                            Disetujui: {{ activeUser.disetujui }}
+                            Diterima: {{ activeUser.disetujui }}
                         </span>
                         <span class="text-slate-300 dark:text-slate-700">|</span>
                         <span class="text-rose-600 font-bold">
@@ -720,8 +744,8 @@ const formatTimeShort = (timeStr) => {
                         </span>
                     </div>
 
-                    <!-- Tombol Setujui Semua yang Menunggu -->
-                    <button v-if="activeUser.menunggu > 0"
+                    <!-- Tombol Setujui Semua yang Menunggu (Hanya Kasi yang berwenang) -->
+                    <button v-if="canValidate && activeUser.menunggu > 0"
                         @click="approveAllPending(activeUser)"
                         type="button"
                         class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs transition shadow-xs cursor-pointer">
@@ -747,7 +771,7 @@ const formatTimeShort = (timeStr) => {
                         class="rounded-2xl border p-4 sm:p-5 transition-all shadow-xs"
                         :class="[
                             act.status_validasi === 'Menunggu' ? 'border-amber-300 dark:border-amber-800/80 bg-amber-50/20 dark:bg-amber-950/20' :
-                            act.status_validasi === 'Disetujui' ? 'border-emerald-200 dark:border-emerald-800/60 bg-white dark:bg-slate-800/40' :
+                            ['Disetujui', 'Diterima'].includes(act.status_validasi) ? 'border-emerald-200 dark:border-emerald-800/60 bg-white dark:bg-slate-800/40' :
                             'border-rose-200 dark:border-rose-800/60 bg-rose-50/20 dark:bg-rose-950/20'
                         ]">
                         <!-- Card Header -->
@@ -775,12 +799,12 @@ const formatTimeShort = (timeStr) => {
                                 <span v-if="act.status_validasi === 'Menunggu'"
                                     class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-amber-100 dark:bg-amber-900/60 text-amber-800 dark:text-amber-200 ring-1 ring-amber-400/40">
                                     <span class="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse"></span>
-                                    <span>Menunggu Validasi</span>
+                                    <span>{{ act.status_validasi }}</span>
                                 </span>
-                                <span v-else-if="act.status_validasi === 'Disetujui'"
+                                <span v-else-if="['Disetujui', 'Diterima'].includes(act.status_validasi)"
                                     class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-100 dark:bg-emerald-900/60 text-emerald-800 dark:text-emerald-200 ring-1 ring-emerald-400/40">
                                     <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M5 13l4 4L19 7"/></svg>
-                                    <span>Disetujui</span>
+                                    <span>{{ act.status_validasi }}</span>
                                 </span>
                                 <span v-else-if="act.status_validasi === 'Ditolak'"
                                     class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-rose-100 dark:bg-rose-900/60 text-rose-800 dark:text-rose-200 ring-1 ring-rose-400/40">
@@ -860,8 +884,8 @@ const formatTimeShort = (timeStr) => {
 
                         <!-- PEMILIHAN VALIDASI (DISETUJUI / DITOLAK) -->
                         <div class="mt-4 pt-3 border-t border-slate-100 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                            <!-- OPSI 1: JIKA MASIH MENUNGGU VALIDASI (BISA PILIH SETUJUI ATAU TOLAK) -->
-                            <template v-if="act.status_validasi === 'Menunggu'">
+                            <!-- OPSI 1: JIKA MASIH MENUNGGU VALIDASI DAN BISA VALIDASI (KASI) -->
+                            <template v-if="canValidate && act.status_validasi === 'Menunggu'">
                                 <div class="flex-1 max-w-md">
                                     <input type="text"
                                         v-model="activityNotes[act.id]"
@@ -872,7 +896,7 @@ const formatTimeShort = (timeStr) => {
                                 <div class="flex items-center gap-2 self-end sm:self-auto">
                                     <!-- Tombol Setujui -->
                                     <button type="button"
-                                        @click="validateSingleActivity(act, 'Disetujui')"
+                                        @click="validateSingleActivity(act, 'Diterima')"
                                         :disabled="validatingActivityId === act.id"
                                         class="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white transition shadow-xs cursor-pointer">
                                         <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M5 13l4 4L19 7"/></svg>
@@ -890,14 +914,25 @@ const formatTimeShort = (timeStr) => {
                                 </div>
                             </template>
 
+                            <!-- OPSI 1b: JIKA MASIH MENUNGGU VALIDASI TAPI TIDAK BISA VALIDASI (KASUDIN / SUPERADMIN) -->
+                            <template v-else-if="act.status_validasi === 'Menunggu'">
+                                <div class="text-xs text-amber-600 dark:text-amber-400 font-semibold italic flex items-center gap-1.5">
+                                    <span>⏳ Menunggu validasi dari Kepala Seksi terkait.</span>
+                                </div>
+                                <div class="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-bold bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 border border-amber-300 dark:border-amber-800 shadow-xs">
+                                    <span class="w-2 h-2 rounded-full bg-amber-500 animate-pulse"></span>
+                                    <span>Menunggu Validasi Kasi</span>
+                                </div>
+                            </template>
+
                             <!-- OPSI 2: JIKA SUDAH DISETUJUI (TOMBOL TOLAK HILANG & TERKUNCI) -->
-                            <template v-else-if="act.status_validasi === 'Disetujui'">
+                            <template v-else-if="['Disetujui', 'Diterima'].includes(act.status_validasi)">
                                 <div class="text-xs text-slate-500 italic">
                                     Aktivitas telah disetujui (Keputusan final, tidak dapat diubah).
                                 </div>
                                 <div class="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-bold bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800 shadow-xs">
                                     <svg class="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M5 13l4 4L19 7"/></svg>
-                                    <span>Telah Disetujui ✓</span>
+                                    <span>{{ act.status_validasi }} ✓</span>
                                 </div>
                             </template>
 
@@ -970,6 +1005,19 @@ const formatTimeShort = (timeStr) => {
                 </button>
             </div>
         </div>
+
+        <!-- ============================================================ -->
+        <!-- DIALOG EXPORT REKAP AKTIVITAS (TANGGAL KUSTOM & PRESET) -->
+        <!-- ============================================================ -->
+        <ActivityExportModal
+            :show="showExportModal"
+            :initial-format="exportModalFormat"
+            :default-month="filterMonth"
+            :current-status="currentStatus"
+            :search="search"
+            @close="showExportModal = false"
+            @exported="onExportSuccess"
+        />
 
         <!-- ============================================================ -->
         <!-- FLOATING TOAST NOTIFICATION -->

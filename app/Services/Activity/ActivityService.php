@@ -112,10 +112,12 @@ class ActivityService
      */
     public function validateBulk(array $activityIds, string $status, ?string $catatan = null): int
     {
-        return Activity::whereIn('id', $activityIds)->update([
-            'status_validasi' => $status,
-            'catatan' => $catatan,
-        ]);
+        return Activity::whereIn('id', $activityIds)
+            ->where('status_validasi', 'Menunggu')
+            ->update([
+                'status_validasi' => $status,
+                'catatan' => $catatan,
+            ]);
     }
 
     /**

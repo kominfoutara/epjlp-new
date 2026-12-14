@@ -19,21 +19,61 @@ class DatabaseSeeder extends Seeder
 
         $defaultPassword = Hash::make('password');
 
-        // Superadmin
+        // Superadmin 1
         User::updateOrCreate(
             ['username' => 'admin1'],
             [
                 'name' => 'Admin 1',
-                'nama_lengkap' => 'Admin Superadmin',
+                'nama_lengkap' => 'Admin 1',
                 'nik' => 'ADMIN001',
                 'no_wa' => '08120000001',
                 'email' => 'admin1@epjlp.com',
                 'password' => $defaultPassword,
                 'jenis_kelamin' => 'Laki-Laki',
                 'role' => 'Superadmin',
-                'seksi' => 'Subbagian Tata Usaha',
+                'seksi' => 'Kasudin',
                 'status_user' => 'Aktif',
                 'posisi_pekerjaan' => 'Superadmin Sistem',
+                'jam_masuk' => '07:30:00',
+                'jam_pulang' => '16:00:00',
+            ]
+        );
+
+        // Superadmin 2
+        User::updateOrCreate(
+            ['username' => 'admin2'],
+            [
+                'name' => 'Admin 2',
+                'nama_lengkap' => 'Admin 2',
+                'nik' => 'ADMIN002',
+                'no_wa' => '08120000006',
+                'email' => 'admin2@epjlp.com',
+                'password' => $defaultPassword,
+                'jenis_kelamin' => 'Laki-Laki',
+                'role' => 'Superadmin',
+                'seksi' => 'Astik',
+                'status_user' => 'Aktif',
+                'posisi_pekerjaan' => 'Superadmin Astik',
+                'jam_masuk' => '07:30:00',
+                'jam_pulang' => '16:00:00',
+            ]
+        );
+
+        // Kasudin / Admin 3 (Heru)
+        User::updateOrCreate(
+            ['username' => 'admin3'],
+            [
+                'name' => 'Heru',
+                'nama_lengkap' => 'Heru',
+                'nik' => 'ADMIN003',
+                'no_wa' => '08120000007',
+                'email' => 'admin3@epjlp.com',
+                'password' => $defaultPassword,
+                'jenis_kelamin' => 'Laki-Laki',
+                'role' => 'Kasudin',
+                'seksi' => 'Astik',
+                'status_user' => 'Aktif',
+                'posisi_pekerjaan' => 'Kasudin Astik',
                 'jam_masuk' => '07:30:00',
                 'jam_pulang' => '16:00:00',
             ]

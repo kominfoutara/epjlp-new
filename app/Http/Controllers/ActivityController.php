@@ -13,6 +13,8 @@ use App\Services\Activity\ActivityService;
 use Carbon\Carbon;
 use Barryvdh\DomPDF\Facade\Pdf;
 use PhpOffice\PhpSpreadsheet\Cell\DataType;
+use PhpOffice\PhpSpreadsheet\IOFactory;
+use PhpOffice\PhpSpreadsheet\Shared\Date as ExcelDate;
 use PhpOffice\PhpSpreadsheet\Spreadsheet;
 use PhpOffice\PhpSpreadsheet\Style\Alignment;
 use PhpOffice\PhpSpreadsheet\Style\Border;
@@ -21,6 +23,7 @@ use PhpOffice\PhpSpreadsheet\Writer\Xlsx;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Inertia\Inertia;
 use Inertia\Response;
 
@@ -90,7 +93,8 @@ class ActivityController extends Controller
         if ($startDate && $endDate) {
             $baseQuery->whereBetween('tanggal', [$startDate, $endDate]);
         } elseif ($month) {
-            $baseQuery->where('tanggal', 'like', "{$month}%");
+            $baseQuery->whereYear('tanggal', (int) substr($month, 0, 4))
+                ->whereMonth('tanggal', (int) substr($month, 5, 2));
         }
 
         // Filter seksi jika dipilih
@@ -109,15 +113,15 @@ class ActivityController extends Controller
         $allStatsActivities = (clone $baseQuery)->get();
         $stats = [
             'total' => $allStatsActivities->count(),
-            'disetujui' => $allStatsActivities->where('status_validasi', 'Disetujui')->count(),
+            'disetujui' => $allStatsActivities->whereIn('status_validasi', ['Disetujui', 'Diterima'])->count(),
             'menunggu' => $allStatsActivities->where('status_validasi', 'Menunggu')->count(),
             'ditolak' => $allStatsActivities->where('status_validasi', 'Ditolak')->count(),
             'total_pegawai' => $allStatsActivities->pluck('user_id')->unique()->count(),
         ];
 
         // Terapkan filter status validasi
-        if ($status && in_array($status, ['Menunggu', 'Disetujui', 'Ditolak'])) {
-            $baseQuery->where('status_validasi', $status);
+        if ($status && in_array($status, ['Menunggu', 'Diterima', 'Disetujui', 'Ditolak'])) {
+            $baseQuery->whereIn('status_validasi', in_array($status, ['Diterima', 'Disetujui'], true) ? ['Diterima', 'Disetujui'] : [$status]);
         }
 
         // Terapkan filter pencarian (uraian, kategori, lokasi, nama unit, catatan, nama pegawai, pin)
@@ -194,9 +198,17 @@ class ActivityController extends Controller
             ->with(['user:id,nama_lengkap,pin,seksi,posisi_pekerjaan,role']);
 
         if ($startDate && $endDate) {
+            if ($startDate > $endDate) {
+                [$startDate, $endDate] = [$endDate, $startDate];
+            }
             $baseQuery->whereBetween('tanggal', [$startDate, $endDate]);
-        } elseif ($month) {
-            $baseQuery->where('tanggal', 'like', "{$month}%");
+        } elseif ($startDate) {
+            $baseQuery->where('tanggal', '>=', $startDate);
+        } elseif ($endDate) {
+            $baseQuery->where('tanggal', '<=', $endDate);
+        } elseif ($month && $month !== 'all') {
+            $baseQuery->whereYear('tanggal', (int) substr($month, 0, 4))
+                ->whereMonth('tanggal', (int) substr($month, 5, 2));
         }
 
         // Jika Kasi: batasi otomatis hanya untuk pegawai di seksinya
@@ -216,8 +228,8 @@ class ActivityController extends Controller
             $baseQuery->where('user_id', $targetUserId);
         }
 
-        if ($status && in_array($status, ['Menunggu', 'Disetujui', 'Ditolak'])) {
-            $baseQuery->where('status_validasi', $status);
+        if ($status && in_array($status, ['Menunggu', 'Diterima', 'Disetujui', 'Ditolak'])) {
+            $baseQuery->whereIn('status_validasi', in_array($status, ['Diterima', 'Disetujui'], true) ? ['Diterima', 'Disetujui'] : [$status]);
         }
 
         if ($search) {
@@ -250,6 +262,9 @@ class ActivityController extends Controller
         $month = $request->input('bulan', Carbon::now()->format('Y-m'));
         $startDate = $request->input('start_date');
         $endDate = $request->input('end_date');
+        if ($startDate && $endDate && $startDate > $endDate) {
+            [$startDate, $endDate] = [$endDate, $startDate];
+        }
         $seksi = $request->input('seksi');
         $status = $request->input('status');
 
@@ -271,7 +286,7 @@ class ActivityController extends Controller
         $user = $request->user();
         $periodLabel = ($startDate && $endDate)
             ? "{$this->formatIndoDate($startDate)} s/d {$this->formatIndoDate($endDate)}"
-            : $this->formatIndoPeriod($month);
+            : ($startDate ? "Mulai {$this->formatIndoDate($startDate)}" : ($endDate ? "Sampai {$this->formatIndoDate($endDate)}" : $this->formatIndoPeriod($month)));
 
         $seksiLabel = ($user && $user->isKasi()) ? ($user->seksi ?: 'Seksi') : (($seksi && $seksi !== 'all') ? $seksi : 'Semua Seksi');
 
@@ -427,6 +442,9 @@ class ActivityController extends Controller
         $month = $request->input('bulan', Carbon::now()->format('Y-m'));
         $startDate = $request->input('start_date');
         $endDate = $request->input('end_date');
+        if ($startDate && $endDate && $startDate > $endDate) {
+            [$startDate, $endDate] = [$endDate, $startDate];
+        }
         $seksi = $request->input('seksi');
         $status = $request->input('status');
 
@@ -485,7 +503,7 @@ class ActivityController extends Controller
         $user = $request->user();
         $periodLabel = ($startDate && $endDate)
             ? "{$this->formatIndoDate($startDate)} s/d {$this->formatIndoDate($endDate)}"
-            : $this->formatIndoPeriod($month);
+            : ($startDate ? "Mulai {$this->formatIndoDate($startDate)}" : ($endDate ? "Sampai {$this->formatIndoDate($endDate)}" : $this->formatIndoPeriod($month)));
 
         $seksiLabel = ($user && $user->isKasi()) ? ($user->seksi ?: 'Seksi') : (($seksi && $seksi !== 'all') ? $seksi : 'Seluruh Seksi');
 
@@ -495,7 +513,7 @@ class ActivityController extends Controller
             'seksiLabel' => $seksiLabel,
             'statusLabel' => $status ?: 'Seluruh Status',
             'logoBase64' => $this->getLogoBase64(),
-        ])->setPaper('a4', 'landscape');
+        ])->setPaper('a4', 'portrait');
 
         $output = $pdf->output();
 
@@ -653,13 +671,13 @@ class ActivityController extends Controller
 
         $stats = [
             'total' => $allActivities->count(),
-            'disetujui' => $allActivities->where('status_validasi', 'Disetujui')->count(),
+            'disetujui' => $allActivities->whereIn('status_validasi', ['Disetujui', 'Diterima'])->count(),
             'menunggu' => $allActivities->where('status_validasi', 'Menunggu')->count(),
             'ditolak' => $allActivities->where('status_validasi', 'Ditolak')->count(),
         ];
 
-        if ($status && in_array($status, ['Menunggu', 'Disetujui', 'Ditolak'])) {
-            $activitiesQuery->where('status_validasi', $status);
+        if ($status && in_array($status, ['Menunggu', 'Diterima', 'Disetujui', 'Ditolak'])) {
+            $activitiesQuery->whereIn('status_validasi', in_array($status, ['Diterima', 'Disetujui'], true) ? ['Diterima', 'Disetujui'] : [$status]);
         }
 
         $activities = $activitiesQuery->paginate(10)->withQueryString();
@@ -764,14 +782,15 @@ class ActivityController extends Controller
 
         $pjlpUsers = $query->orderBy('role')->orderBy('nama_lengkap')->get()->map(function ($pjlp) use ($month) {
             $activities = Activity::where('user_id', $pjlp->id)
-                ->where('tanggal', 'like', "{$month}%")
+                ->whereYear('tanggal', (int) substr($month, 0, 4))
+                ->whereMonth('tanggal', (int) substr($month, 5, 2))
                 ->orderBy('tanggal', 'desc')
                 ->orderBy('jam_mulai', 'desc')
                 ->get();
 
             $totalAktivitas = $activities->count();
             $menungguCount = $activities->where('status_validasi', 'Menunggu')->count();
-            $disetujuiCount = $activities->where('status_validasi', 'Disetujui')->count();
+            $disetujuiCount = $activities->whereIn('status_validasi', ['Disetujui', 'Diterima'])->count();
             $ditolakCount = $activities->where('status_validasi', 'Ditolak')->count();
 
             // Status keseluruhan untuk kolom Status
@@ -782,9 +801,9 @@ class ActivityController extends Controller
                 } elseif ($ditolakCount > 0 && $disetujuiCount === 0) {
                     $statusValidasi = 'Ditolak';
                 } elseif ($disetujuiCount > 0 && $ditolakCount === 0) {
-                    $statusValidasi = 'Disetujui';
+                    $statusValidasi = 'Diterima';
                 } else {
-                    $statusValidasi = 'Sebagian Disetujui';
+                    $statusValidasi = 'Sebagian Diterima';
                 }
             }
 
@@ -975,7 +994,7 @@ class ActivityController extends Controller
             if ($activity->user_id !== $user->id) {
                 abort(403, 'Akses ditolak: Anda tidak memiliki akses untuk mengubah aktivitas ini.');
             }
-            if ($activity->status_validasi === 'Disetujui') {
+            if (in_array($activity->status_validasi, ['Disetujui', 'Diterima'], true)) {
                 return back()->with('error', 'Aktivitas yang sudah disetujui tidak dapat diubah.');
             }
         }
@@ -1147,7 +1166,7 @@ class ActivityController extends Controller
             if ($activity->user_id !== $user->id) {
                 abort(403, 'Akses ditolak: Anda tidak memiliki akses untuk menghapus aktivitas ini.');
             }
-            if ($activity->status_validasi === 'Disetujui') {
+            if (in_array($activity->status_validasi, ['Disetujui', 'Diterima'], true)) {
                 return back()->with('error', 'Aktivitas yang sudah disetujui tidak dapat dihapus.');
             }
         }
@@ -1180,9 +1199,10 @@ class ActivityController extends Controller
     {
         $user = $request->user();
 
-        // Hanya Superadmin, Kasudin, dan Kasi yang dapat memvalidasi aktivitas
-        if ($user->isPjlp()) {
-            abort(403, 'Akses ditolak: PJLP tidak berwenang memvalidasi aktivitas.');
+        // Hanya Kasi dan Superadmin yang dapat memvalidasi aktivitas.
+        // Kasudin hanya berwenang memantau (melihat) aktivitas, tidak dapat melakukan approval atau penolakan.
+        if ($user->isPjlp() || $user->isKasudin()) {
+            abort(403, 'Akses ditolak: Kasudin hanya berwenang memantau (melihat) aktivitas dan tidak dapat melakukan approval atau penolakan.');
         }
 
         // Tidak boleh memvalidasi aktivitas dirinya sendiri
@@ -1214,13 +1234,14 @@ class ActivityController extends Controller
         }
 
         $validated = $request->validate([
-            'status' => 'required|in:Disetujui,Ditolak',
+            'status' => 'required|in:Diterima,Disetujui,Ditolak',
             'catatan' => 'nullable|string',
         ]);
 
+        $validated['status'] = $validated['status'] === 'Disetujui' ? 'Diterima' : $validated['status'];
         $this->activityService->validateActivity($activity, $validated['status'], $validated['catatan'] ?? null);
 
-        $actionName = $validated['status'] === 'Disetujui' ? 'VALIDASI_AKTIVITAS' : 'TOLAK_AKTIVITAS';
+        $actionName = $validated['status'] === 'Diterima' ? 'VALIDASI_AKTIVITAS' : 'TOLAK_AKTIVITAS';
 
         ActivityLog::record([
             'user_id' => $user->id,
@@ -1242,8 +1263,8 @@ class ActivityController extends Controller
 
         AppNotification::send([
             'title' => 'Aktivitas ' . $validated['status'],
-            'message' => "Aktivitas tanggal {$activity->tanggal} telah {$validated['status']} oleh {$user->nama_lengkap}." . ($validated['catatan'] ? " (Catatan: {$validated['catatan']})" : ''),
-            'type' => $validated['status'] === 'Disetujui' ? 'success' : 'danger',
+            'message' => "Aktivitas tanggal {$activity->tanggal} telah {$validated['status']} oleh {$user->nama_lengkap}." . (!empty($validated['catatan']) ? " (Catatan: {$validated['catatan']})" : ''),
+            'type' => $validated['status'] === 'Diterima' ? 'success' : 'danger',
             'module' => 'Aktivitas',
             'target_user_id' => $activity->user_id,
             'link' => '/aktivitas/saya',
@@ -1267,15 +1288,16 @@ class ActivityController extends Controller
     {
         $user = $request->user();
 
-        // Hanya Superadmin, Kasudin, dan Kasi yang dapat memvalidasi aktivitas
-        if ($user->isPjlp()) {
-            abort(403, 'Akses ditolak: PJLP tidak berwenang memvalidasi aktivitas.');
+        // Hanya Kasi dan Superadmin yang dapat memvalidasi aktivitas.
+        // Kasudin hanya berwenang memantau (melihat) aktivitas, tidak dapat melakukan approval atau penolakan.
+        if ($user->isPjlp() || $user->isKasudin()) {
+            abort(403, 'Akses ditolak: Kasudin hanya berwenang memantau (melihat) aktivitas dan tidak dapat melakukan approval atau penolakan.');
         }
 
         $validated = $request->validate([
             'activity_ids' => 'required|array',
             'activity_ids.*' => 'integer|exists:aktivitas,id',
-            'status' => 'required|in:Disetujui,Ditolak',
+            'status' => 'required|in:Diterima,Disetujui,Ditolak',
             'catatan' => 'nullable|string',
         ]);
 
@@ -1325,11 +1347,15 @@ class ActivityController extends Controller
             }
         }
 
-        $this->activityService->validateBulk(
+        $validated['status'] = $validated['status'] === 'Disetujui' ? 'Diterima' : $validated['status'];
+        $updatedCount = $this->activityService->validateBulk(
             $validated['activity_ids'],
             $validated['status'],
             $validated['catatan'] ?? null
         );
+        if ($updatedCount === 0) {
+            return back()->with('error', 'Tidak ada aktivitas berstatus Menunggu yang dapat diproses.');
+        }
 
         $user = $request->user();
         ActivityLog::record([
@@ -1337,18 +1363,18 @@ class ActivityController extends Controller
             'user_name' => $user->nama_lengkap ?? $user->name,
             'user_role' => $user->role,
             'user_seksi' => $user->seksi,
-            'action' => 'VALIDASI_AKTIVITAS',
+            'action' => $validated['status'] === 'Diterima' ? 'VALIDASI_AKTIVITAS' : 'TOLAK_AKTIVITAS',
             'module' => 'Aktivitas',
-            'description' => "Validasi massal " . count($validated['activity_ids']) . " aktivitas menjadi '{$validated['status']}'",
+            'description' => "Validasi massal {$updatedCount} aktivitas menjadi '{$validated['status']}'",
             'ip_address' => $request->ip(),
             'user_agent' => $request->userAgent(),
             'properties' => [
-                'count' => count($validated['activity_ids']),
+                'count' => $updatedCount,
                 'status' => $validated['status'],
             ],
         ]);
 
-        return back()->with('success', count($validated['activity_ids']) . ' aktivitas berhasil divalidasi.');
+        return back()->with('success', $updatedCount . ' aktivitas berhasil divalidasi.');
     }
 
     /**
@@ -1375,5 +1401,638 @@ class ActivityController extends Controller
         );
 
         return back()->with('success', 'Catatan laporan bulanan berhasil disimpan.');
+    }
+
+    /**
+     * Unduh format template Excel untuk import aktivitas harian.
+     */
+    public function downloadTemplateExcel(Request $request): StreamedResponse
+    {
+        $user = $request->user();
+        if (!$user) {
+            abort(401);
+        }
+
+        $userSeksi = trim($user->seksi ?? '');
+        $cleanSeksi = trim(preg_replace('/^(seksi|subbagian)\s+/i', '', $userSeksi));
+
+        $kategoriList = ActivityCategory::where(function ($q) use ($userSeksi, $cleanSeksi) {
+            if ($userSeksi !== '') {
+                $q->where('seksi', $userSeksi)
+                  ->orWhere('seksi', $cleanSeksi)
+                  ->orWhere('seksi', 'Seksi ' . $cleanSeksi)
+                  ->orWhere('seksi', 'like', '%' . $cleanSeksi . '%');
+            }
+        })->orderBy('nama')->pluck('nama')->toArray();
+
+        $exampleKategori = !empty($kategoriList) ? $kategoriList[0] : 'Pemeliharaan Jaringan & Komunikasi';
+
+        $spreadsheet = new Spreadsheet();
+        $sheet = $spreadsheet->getActiveSheet();
+        $sheet->setTitle('Aktivitas');
+
+        $headers = [
+            'A1' => 'Tanggal (YYYY-MM-DD)',
+            'B1' => 'Jam Mulai (HH:MM)',
+            'C1' => 'Jam Selesai (HH:MM)',
+            'D1' => 'Kategori',
+            'E1' => 'Lokasi (Opsional)',
+            'F1' => 'Nama Unit (Opsional)',
+            'G1' => 'Uraian',
+        ];
+
+        foreach ($headers as $cell => $label) {
+            $sheet->setCellValue($cell, $label);
+            $sheet->getStyle($cell)->getFont()->setBold(true)->setColor(new \PhpOffice\PhpSpreadsheet\Style\Color('FFFFFFFF'));
+            $sheet->getStyle($cell)->getFill()->setFillType(Fill::FILL_SOLID)->getStartColor()->setARGB('FF1E3A8A');
+            $sheet->getStyle($cell)->getAlignment()->setHorizontal(Alignment::HORIZONTAL_CENTER);
+        }
+
+        // Contoh Data Baris 2
+        $sheet->fromArray([
+            [
+                Carbon::today()->toDateString(),
+                '08:00',
+                '16:00',
+                $exampleKategori,
+                'Ruang Server / Kantor',
+                'Sudin Kominfotik',
+                'Pemeriksaan rutin konektivitas jaringan, verifikasi backup harian, dan monitoring layanan sistem',
+            ]
+        ], null, 'A2');
+
+        $sheet->getStyle('A2')->getNumberFormat()->setFormatCode('yyyy-mm-dd');
+        $sheet->getStyle('B2:C2')->getNumberFormat()->setFormatCode('hh:mm');
+        $sheet->getStyle('A2:C2')->getAlignment()->setHorizontal(Alignment::HORIZONTAL_CENTER);
+
+        // Petunjuk Pengisian
+        $sheet->setCellValue('A4', 'PETUNJUK PENGISIAN IMPORT EXCEL:');
+        $sheet->getStyle('A4')->getFont()->setBold(true)->setColor(new \PhpOffice\PhpSpreadsheet\Style\Color('FF1E3A8A'));
+        $sheet->setCellValue('A5', "1. Isi 1 baris untuk 1 catatan aktivitas harian (maksimal 200 baris per file import).\n2. Kolom Tanggal wajib berformat YYYY-MM-DD (contoh: " . Carbon::today()->toDateString() . ") dan tidak boleh tanggal masa depan.\n3. Kolom Jam Mulai dan Jam Selesai berformat HH:MM (contoh: 08:00 dan 16:00). Jam selesai harus lebih besar dari jam mulai.\n4. Khusus kategori 'Hari Libur', 'Sakit', 'Izin', atau 'Cuti', jam kerja boleh kosong atau diisi 00:00.\n5. Tuliskan Kategori persis sesuai daftar kategori resmi seksi Anda agar sistem mengenalinya.\n6. Uraian aktivitas wajib diisi jelas sesuai tugas yang dilaksanakan.");
+        $sheet->getStyle('A5')->getAlignment()->setWrapText(true);
+        $sheet->mergeCells('A5:G7');
+
+        foreach (range('A', 'G') as $col) {
+            $sheet->getColumnDimension($col)->setAutoSize(true);
+        }
+
+        $fileName = 'Template_Import_Aktivitas.xlsx';
+
+        return response()->streamDownload(function () use ($spreadsheet) {
+            $writer = new Xlsx($spreadsheet);
+            $writer->save('php://output');
+        }, $fileName, [
+            'Content-Type' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+            'Cache-Control' => 'max-age=0',
+        ]);
+    }
+
+    /**
+     * Proses import aktivitas massal dari file Excel.
+     */
+    public function importExcel(Request $request): RedirectResponse
+    {
+        $user = $request->user();
+        if (!$user) {
+            abort(401);
+        }
+
+        $request->validate([
+            'file_excel' => 'required|file|mimes:xlsx,xls|max:5120',
+        ], [
+            'file_excel.required' => 'Berkas Excel wajib diunggah.',
+            'file_excel.file' => 'Berkas yang diunggah tidak valid.',
+            'file_excel.mimes' => 'Format berkas harus .xlsx atau .xls.',
+            'file_excel.max' => 'Ukuran berkas maksimal 5MB.',
+        ]);
+
+        $file = $request->file('file_excel');
+        $tmp = $file->getPathname();
+
+        try {
+            $reader = IOFactory::createReaderForFile($tmp);
+            $reader->setReadDataOnly(true);
+            $spreadsheet = $reader->load($tmp);
+        } catch (\Throwable $e) {
+            return back()->withErrors(['file_excel' => 'Gagal membaca berkas Excel. Pastikan berkas tidak rusak atau terenkripsi.']);
+        }
+
+        $sheet = $spreadsheet->getSheet(0);
+        $highestRow = (int) $sheet->getHighestRow();
+        $startRow = 2;
+        $maxRows = 200;
+
+        $allowedKategoriMap = $this->getAllowedKategoriMapForUser($user);
+        $errors = [];
+        $rows = [];
+        $today = Carbon::today()->toDateString();
+
+        for ($rowIndex = $startRow; $rowIndex <= $highestRow; $rowIndex++) {
+            $rawTanggal  = $sheet->getCell('A' . $rowIndex)->getValue();
+            $rawMulai    = $sheet->getCell('B' . $rowIndex)->getValue();
+            $rawSelesai  = $sheet->getCell('C' . $rowIndex)->getValue();
+            $rawKategori = $sheet->getCell('D' . $rowIndex)->getValue();
+            $rawLokasi   = $sheet->getCell('E' . $rowIndex)->getValue();
+            $rawNamaUnit = $sheet->getCell('F' . $rowIndex)->getValue();
+            $rawUraian   = $sheet->getCell('G' . $rowIndex)->getValue();
+
+            // Cek apakah baris kosong
+            $isEmptyRow = true;
+            foreach ([$rawTanggal, $rawMulai, $rawSelesai, $rawKategori, $rawLokasi, $rawNamaUnit, $rawUraian] as $v) {
+                if ($v !== null && trim((string) $v) !== '') {
+                    $isEmptyRow = false;
+                    break;
+                }
+            }
+            if ($isEmptyRow) {
+                continue;
+            }
+
+            if (count($rows) >= $maxRows) {
+                $errors[] = "Baris {$rowIndex}: Melebihi batas maksimal {$maxRows} baris per proses import.";
+                break;
+            }
+
+            $tanggal = $this->normalizeExcelDateValue($rawTanggal);
+            if ($tanggal === null) {
+                $errors[] = "Baris {$rowIndex}: Format tanggal tidak valid (gunakan format YYYY-MM-DD).";
+                continue;
+            }
+            if ($tanggal > $today) {
+                $errors[] = "Baris {$rowIndex}: Tanggal ({$tanggal}) tidak boleh melebihi hari ini.";
+                continue;
+            }
+
+            $kategori = $this->normalizeKategoriValue($rawKategori, $allowedKategoriMap);
+            if ($kategori === null) {
+                $errors[] = "Baris {$rowIndex}: Kategori '{$rawKategori}' tidak dikenali untuk seksi Anda.";
+                continue;
+            }
+
+            $isSpecial = in_array($kategori, ['Hari Libur', 'Sakit', 'Izin', 'Cuti'], true);
+
+            $jamMulai = $isSpecial ? '00:00:00' : $this->normalizeExcelTimeValue($rawMulai);
+            $jamSelesai = $isSpecial ? '00:00:00' : $this->normalizeExcelTimeValue($rawSelesai);
+
+            if (!$isSpecial) {
+                if ($jamMulai === null || $jamSelesai === null) {
+                    $errors[] = "Baris {$rowIndex}: Jam mulai dan jam selesai wajib diisi.";
+                    continue;
+                }
+
+                $startTs = strtotime($tanggal . ' ' . $jamMulai);
+                $endTs = strtotime($tanggal . ' ' . $jamSelesai);
+                if ($startTs === false || $endTs === false) {
+                    $errors[] = "Baris {$rowIndex}: Format jam tidak valid (gunakan HH:MM).";
+                    continue;
+                }
+                if ($endTs <= $startTs) {
+                    $errors[] = "Baris {$rowIndex}: Jam selesai ({$jamSelesai}) harus lebih besar dari jam mulai ({$jamMulai}).";
+                    continue;
+                }
+            }
+
+            $lokasi = $isSpecial ? '-' : trim((string) ($rawLokasi ?? ''));
+            $namaUnit = $isSpecial ? '-' : trim((string) ($rawNamaUnit ?? ''));
+
+            if ($isSpecial) {
+                if ($kategori === 'Hari Libur') {
+                    $uraian = trim((string) ($rawUraian ?? ''));
+                    $uraian = $uraian !== '' ? mb_substr($uraian, 0, 255) : 'Hari Libur';
+                } else {
+                    $uraian = $kategori;
+                }
+            } else {
+                $uraian = trim((string) ($rawUraian ?? ''));
+            }
+
+            if (!$isSpecial && $uraian === '') {
+                $errors[] = "Baris {$rowIndex}: Uraian aktivitas wajib diisi.";
+                continue;
+            }
+
+            $rows[] = [
+                'tanggal' => $tanggal,
+                'jam_mulai' => strlen($jamMulai) === 5 ? $jamMulai . ':00' : $jamMulai,
+                'jam_selesai' => strlen($jamSelesai) === 5 ? $jamSelesai . ':00' : $jamSelesai,
+                'kategori' => $kategori,
+                'lokasi' => $lokasi === '' ? null : $lokasi,
+                'nama_unit' => $namaUnit === '' ? null : $namaUnit,
+                'uraian' => $uraian,
+            ];
+        }
+
+        $spreadsheet->disconnectWorksheets();
+        unset($spreadsheet);
+
+        if (!empty($errors)) {
+            return back()->withErrors([
+                'file_excel' => 'Import gagal: ditemukan ' . count($errors) . ' kesalahan data pada berkas.',
+                'import_errors' => $errors,
+            ]);
+        }
+
+        if ($rows === []) {
+            return back()->withErrors(['file_excel' => 'Tidak ada baris data aktivitas yang dapat dibaca pada berkas Excel.']);
+        }
+
+        $userId = $user->id;
+        $inserted = 0;
+        $skipped = 0;
+        $seqByDate = [];
+        $seen = [];
+
+        DB::beginTransaction();
+        try {
+            foreach ($rows as $row) {
+                $key = strtolower(implode('|', [
+                    $row['tanggal'],
+                    $row['jam_mulai'],
+                    $row['jam_selesai'],
+                    $row['kategori'],
+                    $row['uraian'],
+                ]));
+
+                if (isset($seen[$key])) {
+                    $skipped++;
+                    continue;
+                }
+                $seen[$key] = true;
+
+                $exists = Activity::where('user_id', $userId)
+                    ->whereDate('tanggal', $row['tanggal'])
+                    ->where('jam_mulai', $row['jam_mulai'])
+                    ->where('jam_selesai', $row['jam_selesai'])
+                    ->where('kategori', $row['kategori'])
+                    ->where('uraian', $row['uraian'])
+                    ->exists();
+
+                if ($exists) {
+                    $skipped++;
+                    continue;
+                }
+
+                if (!isset($seqByDate[$row['tanggal']])) {
+                    $seqByDate[$row['tanggal']] = (int) Activity::where('user_id', $userId)
+                        ->whereDate('tanggal', $row['tanggal'])
+                        ->count();
+                }
+                $seqByDate[$row['tanggal']]++;
+
+                $no = Carbon::parse($row['tanggal'])->format('dmY') . $seqByDate[$row['tanggal']];
+
+                Activity::create([
+                    'user_id' => $userId,
+                    'no' => $no,
+                    'tanggal' => $row['tanggal'],
+                    'jam_mulai' => $row['jam_mulai'],
+                    'jam_selesai' => $row['jam_selesai'],
+                    'kategori' => $row['kategori'],
+                    'lokasi' => $row['lokasi'],
+                    'nama_unit' => $row['nama_unit'],
+                    'uraian' => $row['uraian'],
+                    'lampiran' => null,
+                    'status_validasi' => 'Menunggu',
+                    'catatan' => null,
+                ]);
+
+                $inserted++;
+            }
+
+            DB::commit();
+        } catch (\Throwable $e) {
+            DB::rollBack();
+            return back()->withErrors(['file_excel' => 'Gagal menyimpan data aktivitas ke database: ' . $e->getMessage()]);
+        }
+
+        $msg = "Import berhasil! {$inserted} aktivitas berhasil ditambahkan" . ($skipped > 0 ? " ({$skipped} duplikat dilewati)." : ".");
+        return back()->with('success', $msg);
+    }
+
+    /**
+     * Preview dan Export Laporan Bulanan Kinerja PJLP ke format PDF.
+     */
+    public function exportLaporanPdf(Request $request, ?User $user = null)
+    {
+        $auth = $request->user();
+        if (!$auth) {
+            abort(401);
+        }
+
+        // Tentukan target user
+        if ($auth->isPjlp() || !$user) {
+            $targetUser = $auth;
+        } else {
+            $targetUser = $user;
+        }
+
+        // Jika Kasi: pastikan user di seksinya
+        if ($auth->isKasi() && $targetUser->id !== $auth->id) {
+            if ($auth->seksi && !User::isSameSeksi($auth->seksi, $targetUser->seksi)) {
+                abort(403, 'Akses ditolak: Anda hanya dapat mengakses laporan di seksi Anda.');
+            }
+        }
+
+        $month = $request->input('bulan', Carbon::now()->format('Y-m'));
+        $startDate = $request->input('start_date', "{$month}-01");
+        $endDate = $request->input('end_date', Carbon::parse($startDate)->endOfMonth()->toDateString());
+
+        $activities = Activity::where('user_id', $targetUser->id)
+            ->whereBetween('tanggal', [$startDate, $endDate])
+            ->orderBy('tanggal', 'asc')
+            ->orderBy('jam_mulai', 'asc')
+            ->orderBy('id', 'asc')
+            ->get();
+
+        // Cari Kasi terkait
+        $kasi = User::where('role', 'Kasi')
+            ->where(function ($q) use ($targetUser) {
+                if ($targetUser->seksi) {
+                    $q->where('seksi', $targetUser->seksi)
+                      ->orWhere('seksi', 'like', '%' . trim(preg_replace('/^(seksi|subbagian)\s+/i', '', $targetUser->seksi)) . '%');
+                }
+            })
+            ->where('status_user', 'Aktif')
+            ->first();
+
+        // Resume kategori (kecuali khusus libur/sakit/izin/cuti)
+        $kategoriKhusus = ['Hari Libur', 'Sakit', 'Izin', 'Cuti'];
+        $resumeGrouped = $activities->groupBy('kategori');
+        $resume = [];
+
+        foreach ($resumeGrouped as $katName => $acts) {
+            if (in_array($katName, $kategoriKhusus, true)) {
+                continue;
+            }
+            $resume[] = [
+                'kategori' => $katName,
+                'total' => $acts->count(),
+                'disetujui' => $acts->whereIn('status_validasi', ['Disetujui', 'Diterima'])->count(),
+                'menunggu' => $acts->where('status_validasi', 'Menunggu')->count(),
+                'ditolak' => $acts->where('status_validasi', 'Ditolak')->count(),
+            ];
+        }
+
+        $monthlyReport = MonthlyActivityReport::where('user_id', $targetUser->id)
+            ->where('periode', $month)
+            ->first();
+
+        $periodeLabel = $this->formatIndoDate($startDate) . ' s/d ' . $this->formatIndoDate($endDate);
+        $tanggalTtd = $this->formatIndoDate($endDate);
+
+        $pdf = Pdf::loadView('pdf.monthly_activity_report', [
+            'pjlp' => $targetUser,
+            'kasi' => $kasi,
+            'periodeLabel' => $periodeLabel,
+            'tanggalTtd' => $tanggalTtd,
+            'resume' => $resume,
+            'monthlyReport' => $monthlyReport,
+            'activities' => $activities,
+            'logoBase64' => $this->getLogoBase64(),
+        ])->setPaper('a4', 'portrait');
+
+        $output = $pdf->output();
+
+        // Injeksi /NewWindow true agar tautan dibuka di tab baru
+        $modified = preg_replace(
+            '/(<<\s*\/Type\s*\/Action\s*\/S\s*\/URI\s*\/URI\s*\([^)]+\))(\s*>>)/s',
+            "$1\n/NewWindow true$2",
+            $output
+        );
+
+        $finalPdf = $this->fixPdfXref($modified ?: $output);
+        $cleanName = preg_replace('/[^\pL\pN _-]+/u', '', $targetUser->nama_lengkap);
+        $cleanName = str_replace(' ', '_', trim($cleanName));
+        $fileName = "Laporan_Bulanan_{$cleanName}_{$month}.pdf";
+
+        return response($finalPdf, 200, [
+            'Content-Type' => 'application/pdf',
+            'Content-Disposition' => 'inline; filename="' . $fileName . '"',
+        ]);
+    }
+
+    /**
+     * Export Laporan Bulanan Kinerja PJLP ke format Excel (.xlsx).
+     */
+    public function exportLaporanExcel(Request $request, ?User $user = null): StreamedResponse
+    {
+        $auth = $request->user();
+        if (!$auth) {
+            abort(401);
+        }
+
+        // Tentukan target user
+        if ($auth->isPjlp() || !$user) {
+            $targetUser = $auth;
+        } else {
+            $targetUser = $user;
+        }
+
+        // Jika Kasi: pastikan user di seksinya
+        if ($auth->isKasi() && $targetUser->id !== $auth->id) {
+            if ($auth->seksi && !User::isSameSeksi($auth->seksi, $targetUser->seksi)) {
+                abort(403, 'Akses ditolak: Anda hanya dapat mengakses laporan di seksi Anda.');
+            }
+        }
+
+        $month = $request->input('bulan', Carbon::now()->format('Y-m'));
+        $startDate = $request->input('start_date', "{$month}-01");
+        $endDate = $request->input('end_date', Carbon::parse($startDate)->endOfMonth()->toDateString());
+
+        $activities = Activity::where('user_id', $targetUser->id)
+            ->whereBetween('tanggal', [$startDate, $endDate])
+            ->orderBy('tanggal', 'asc')
+            ->orderBy('jam_mulai', 'asc')
+            ->orderBy('id', 'asc')
+            ->get();
+
+        $spreadsheet = new Spreadsheet();
+        $sheet = $spreadsheet->getActiveSheet();
+        $sheet->setTitle('Laporan Aktivitas');
+
+        // Judul Laporan
+        $sheet->mergeCells('A1:J1');
+        $sheet->setCellValue('A1', 'LAPORAN BULANAN KINERJA PEGAWAI PJLP');
+        $sheet->getStyle('A1')->getFont()->setBold(true)->setSize(14);
+        $sheet->getStyle('A1')->getAlignment()->setHorizontal(Alignment::HORIZONTAL_CENTER);
+
+        $sheet->mergeCells('A2:J2');
+        $sheet->setCellValue('A2', 'Suku Dinas Komunikasi, Informatika dan Statistik Kota Administrasi Jakarta Utara');
+        $sheet->getStyle('A2')->getFont()->setSize(10);
+        $sheet->getStyle('A2')->getAlignment()->setHorizontal(Alignment::HORIZONTAL_CENTER);
+
+        $periodLabel = $this->formatIndoDate($startDate) . ' s/d ' . $this->formatIndoDate($endDate);
+
+        $sheet->setCellValue('A4', 'Nama Pegawai: ' . $targetUser->nama_lengkap . ' | PIN: ' . ($targetUser->pin ?: '-') . ' | Seksi: ' . ($targetUser->seksi ?: '-'));
+        $sheet->setCellValue('A5', 'Periode Laporan: ' . $periodLabel . ' | Total Aktivitas: ' . $activities->count());
+        $sheet->getStyle('A4:A5')->getFont()->setBold(true);
+
+        $headers = [
+            'A7' => 'No',
+            'B7' => 'Tanggal',
+            'C7' => 'Jam Mulai',
+            'D7' => 'Jam Selesai',
+            'E7' => 'Kategori',
+            'F7' => 'Lokasi / Unit',
+            'G7' => 'Uraian Tugas & Capaian',
+            'H7' => 'Status Validasi',
+            'I7' => 'Catatan Atasan',
+            'J7' => 'Tautan Lampiran',
+        ];
+
+        foreach ($headers as $cell => $text) {
+            $sheet->setCellValue($cell, $text);
+            $sheet->getStyle($cell)->getFont()->setBold(true)->setColor(new \PhpOffice\PhpSpreadsheet\Style\Color('FFFFFFFF'));
+            $sheet->getStyle($cell)->getFill()->setFillType(Fill::FILL_SOLID)->getStartColor()->setARGB('FF1E3A8A');
+            $sheet->getStyle($cell)->getAlignment()->setHorizontal(Alignment::HORIZONTAL_CENTER);
+            $sheet->getStyle($cell)->getAlignment()->setVertical(Alignment::VERTICAL_CENTER);
+        }
+
+        $rowNum = 8;
+        $baseUrl = $request->getSchemeAndHttpHost() . '/aktivitas/lampiran/view/';
+
+        foreach ($activities as $idx => $act) {
+            $lampiranStr = $act->lampiran;
+            $files = !empty($lampiranStr) ? array_filter(array_map('trim', explode(',', $lampiranStr))) : [];
+
+            $linkLines = [];
+            foreach ($files as $fIdx => $file) {
+                $clean = explode('?', $file)[0];
+                $linkLines[] = '(' . ($fIdx + 1) . ') ' . $baseUrl . $clean;
+            }
+
+            $lokasiDisplay = $act->lokasi ?: '-';
+            if ($act->nama_unit) {
+                $lokasiDisplay .= ' (' . $act->nama_unit . ')';
+            }
+
+            $sheet->setCellValue('A' . $rowNum, $idx + 1);
+            $sheet->setCellValue('B' . $rowNum, $act->tanggal ? Carbon::parse($act->tanggal)->format('d/m/Y') : '-');
+            $sheet->setCellValue('C' . $rowNum, $act->jam_mulai ? substr($act->jam_mulai, 0, 5) : '-');
+            $sheet->setCellValue('D' . $rowNum, $act->jam_selesai ? substr($act->jam_selesai, 0, 5) : '-');
+            $sheet->setCellValue('E' . $rowNum, $act->kategori ?: '-');
+            $sheet->setCellValue('F' . $rowNum, $lokasiDisplay);
+            $sheet->setCellValue('G' . $rowNum, $act->uraian ?: '-');
+            $sheet->setCellValue('H' . $rowNum, $act->status_validasi ?: 'Menunggu');
+            $sheet->setCellValue('I' . $rowNum, $act->catatan ?: '-');
+            $sheet->setCellValue('J' . $rowNum, !empty($linkLines) ? implode("\n", $linkLines) : '-');
+
+            $sheet->getStyle('A' . $rowNum)->getAlignment()->setHorizontal(Alignment::HORIZONTAL_CENTER);
+            $sheet->getStyle('B' . $rowNum)->getAlignment()->setHorizontal(Alignment::HORIZONTAL_CENTER);
+            $sheet->getStyle('C' . $rowNum)->getAlignment()->setHorizontal(Alignment::HORIZONTAL_CENTER);
+            $sheet->getStyle('D' . $rowNum)->getAlignment()->setHorizontal(Alignment::HORIZONTAL_CENTER);
+            $sheet->getStyle('H' . $rowNum)->getAlignment()->setHorizontal(Alignment::HORIZONTAL_CENTER);
+            $sheet->getStyle('G' . $rowNum)->getAlignment()->setWrapText(true);
+            $sheet->getStyle('J' . $rowNum)->getAlignment()->setWrapText(true);
+            $sheet->getStyle('A' . $rowNum . ':J' . $rowNum)->getAlignment()->setVertical(Alignment::VERTICAL_TOP);
+
+            $rowNum++;
+        }
+
+        if ($rowNum > 8) {
+            $sheet->getStyle('A7:J' . ($rowNum - 1))->getBorders()->getAllBorders()->setBorderStyle(Border::BORDER_THIN);
+        }
+
+        foreach (['A', 'B', 'C', 'D', 'E', 'F', 'H', 'I'] as $col) {
+            $sheet->getColumnDimension($col)->setAutoSize(true);
+        }
+        $sheet->getColumnDimension('G')->setWidth(45);
+        $sheet->getColumnDimension('J')->setWidth(40);
+
+        $cleanName = preg_replace('/[^\pL\pN _-]+/u', '', $targetUser->nama_lengkap);
+        $cleanName = str_replace(' ', '_', trim($cleanName));
+        $fileName = "Aktivitas_{$cleanName}_{$month}.xlsx";
+
+        return response()->streamDownload(function () use ($spreadsheet) {
+            $writer = new Xlsx($spreadsheet);
+            $writer->save('php://output');
+        }, $fileName, [
+            'Content-Type' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+            'Cache-Control' => 'max-age=0',
+        ]);
+    }
+
+    protected function getAllowedKategoriMapForUser(User $user): array
+    {
+        $userSeksi = trim($user->seksi ?? '');
+        $cleanSeksi = trim(preg_replace('/^(seksi|subbagian)\s+/i', '', $userSeksi));
+
+        $rows = ActivityCategory::where(function ($q) use ($userSeksi, $cleanSeksi) {
+            if ($userSeksi !== '') {
+                $q->where('seksi', $userSeksi)
+                  ->orWhere('seksi', $cleanSeksi)
+                  ->orWhere('seksi', 'Seksi ' . $cleanSeksi)
+                  ->orWhere('seksi', 'like', '%' . $cleanSeksi . '%');
+            }
+        })->pluck('nama')->toArray();
+
+        if (empty($rows)) {
+            $rows = ActivityCategory::pluck('nama')->toArray();
+        }
+
+        $map = [];
+        foreach ($rows as $name) {
+            $nameTrimmed = trim((string) $name);
+            if ($nameTrimmed === '') continue;
+            $key = strtolower(preg_replace('/\s+/', ' ', $nameTrimmed));
+            $map[$key] = $nameTrimmed;
+        }
+
+        foreach (['Hari Libur', 'Sakit', 'Izin', 'Cuti'] as $name) {
+            $key = strtolower(preg_replace('/\s+/', ' ', $name));
+            $map[$key] = $name;
+        }
+
+        return $map;
+    }
+
+    protected function normalizeKategoriValue($value, array $allowedMap): ?string
+    {
+        $v = trim((string) ($value ?? ''));
+        if ($v === '') return null;
+        $key = strtolower(preg_replace('/\s+/', ' ', $v));
+        return $allowedMap[$key] ?? null;
+    }
+
+    protected function normalizeExcelDateValue($value): ?string
+    {
+        if ($value === null) return null;
+
+        if (is_numeric($value)) {
+            try {
+                return ExcelDate::excelToDateTimeObject((float) $value)->format('Y-m-d');
+            } catch (\Throwable $e) {
+                return null;
+            }
+        }
+
+        $v = trim((string) $value);
+        if ($v === '') return null;
+
+        $ts = strtotime(str_replace('/', '-', $v));
+        if ($ts === false) return null;
+
+        return date('Y-m-d', $ts);
+    }
+
+    protected function normalizeExcelTimeValue($value): ?string
+    {
+        if ($value === null) return null;
+
+        if (is_numeric($value)) {
+            try {
+                return ExcelDate::excelToDateTimeObject((float) $value)->format('H:i');
+            } catch (\Throwable $e) {
+                return null;
+            }
+        }
+
+        $v = trim((string) $value);
+        if ($v === '') return null;
+
+        $ts = strtotime($v);
+        if ($ts === false) return null;
+
+        return date('H:i', $ts);
     }
 }

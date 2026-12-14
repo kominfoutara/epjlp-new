@@ -1,7 +1,7 @@
 <script setup>
-import { ref } from 'vue';
+import { ref, watch } from 'vue';
 import AuthenticatedLayout from '@/Layouts/AuthenticatedLayout.vue';
-import { Head, router, useForm } from '@inertiajs/vue3';
+import { Head, router, useForm, Link } from '@inertiajs/vue3';
 import {
     Tags,
     Plus,
@@ -9,16 +9,27 @@ import {
     Edit3,
     Trash2,
     X,
-    CheckCircle2
+    CheckCircle2,
+    Filter
 } from 'lucide-vue-next';
 
 const props = defineProps({
     categories: Object,
     seksiList: Array,
     filters: Object,
+    canManage: {
+        type: Boolean,
+        default: true,
+    },
+    isKasi: Boolean,
+    userSeksi: String,
 });
 
-const filterSeksi = ref(props.filters.seksi || '');
+const filterSeksi = ref(props.filters?.seksi || '');
+
+watch(() => props.filters?.seksi, (newVal) => {
+    filterSeksi.value = newVal || '';
+});
 
 // Form Tambah / Edit Kategori
 const showModal = ref(false);
@@ -26,7 +37,7 @@ const editingCategory = ref(null);
 
 const form = useForm({
     nama: '',
-    seksi: props.seksiList[0] || 'Seksi ASTIK',
+    seksi: props.seksiList?.[0] || 'Seksi ASTIK',
 });
 
 const applyFilter = () => {
@@ -38,7 +49,7 @@ const applyFilter = () => {
 const openAddModal = () => {
     editingCategory.value = null;
     form.reset();
-    form.seksi = filterSeksi.value || props.seksiList[0] || 'Seksi ASTIK';
+    form.seksi = filterSeksi.value || props.seksiList?.[0] || 'Seksi ASTIK';
     showModal.value = true;
 };
 
@@ -95,11 +106,11 @@ const deleteCategory = (cat) => {
                     </p>
                 </div>
 
-                <div>
+                <div v-if="canManage">
                     <button
                         type="button"
                         @click="openAddModal"
-                        class="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-bold rounded-xl bg-blue-600 text-white shadow-xs hover:bg-blue-500 transition active:scale-95"
+                        class="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-bold rounded-xl bg-blue-600 text-white shadow-xs hover:bg-blue-500 transition active:scale-95 cursor-pointer"
                     >
                         <Plus class="w-4 h-4" />
                         <span>Tambah Kategori Baru</span>
@@ -110,14 +121,14 @@ const deleteCategory = (cat) => {
 
         <div class="max-w-7xl mx-auto space-y-6">
             <!-- Filter Bar -->
-            <div class="bg-white dark:bg-slate-900 p-4 rounded-xl border border-slate-200/80 dark:border-slate-800 shadow-xs flex items-center justify-between">
+            <div class="bg-white dark:bg-slate-900 p-4 rounded-xl border border-slate-200/80 dark:border-slate-800 shadow-xs flex flex-wrap items-center justify-between gap-4">
                 <div class="flex items-center gap-2">
                     <Building2 class="w-4 h-4 text-slate-400" />
-                    <label class="text-xs font-bold text-slate-700 dark:text-slate-300">Filter Seksi:</label>
+                    <label class="text-xs font-bold text-slate-700 dark:text-slate-300 select-none">Filter Seksi:</label>
                     <select
                         v-model="filterSeksi"
                         @change="applyFilter"
-                        class="rounded-lg border-slate-300 dark:border-slate-700 dark:bg-slate-800 text-xs shadow-xs focus:ring-blue-500 focus:border-blue-500 py-1.5 px-3"
+                        class="rounded-lg border-slate-300 dark:border-slate-700 dark:bg-slate-800 text-xs font-semibold text-slate-800 dark:text-slate-200 shadow-xs focus:ring-blue-500 focus:border-blue-500 py-1.5 px-3 cursor-pointer"
                     >
                         <option value="">Semua Seksi</option>
                         <option v-for="s in seksiList" :key="s" :value="s">{{ s }}</option>
@@ -138,12 +149,12 @@ const deleteCategory = (cat) => {
                                 <th class="py-3.5 px-4 w-12 text-center">No</th>
                                 <th class="py-3.5 px-4">Nama Klasifikasi Kategori Tugas</th>
                                 <th class="py-3.5 px-4">Seksi Terkait</th>
-                                <th class="py-3.5 px-4 text-right">Aksi</th>
+                                <th v-if="canManage" class="py-3.5 px-4 text-right">Aksi</th>
                             </tr>
                         </thead>
                         <tbody class="divide-y divide-slate-100 dark:divide-slate-800">
                             <tr v-if="!categories.data || categories.data.length === 0">
-                                <td colspan="4" class="py-12 text-center text-slate-400">
+                                <td :colspan="canManage ? 4 : 3" class="py-12 text-center text-slate-400">
                                     <Tags class="w-8 h-8 mx-auto text-slate-300 mb-2" />
                                     <span>Belum ada kategori aktivitas untuk seksi ini.</span>
                                 </td>
@@ -154,7 +165,7 @@ const deleteCategory = (cat) => {
                                 class="hover:bg-slate-50/80 dark:hover:bg-slate-800/40 transition"
                             >
                                 <td class="py-3.5 px-4 text-slate-500 font-mono text-center">
-                                    {{ idx + 1 }}
+                                    {{ (categories.from || 1) + idx }}
                                 </td>
                                 <td class="py-3.5 px-4 font-semibold text-slate-900 dark:text-slate-100">
                                     {{ cat.nama }}
@@ -164,12 +175,12 @@ const deleteCategory = (cat) => {
                                         {{ cat.seksi }}
                                     </span>
                                 </td>
-                                <td class="py-3.5 px-4 text-right">
+                                <td v-if="canManage" class="py-3.5 px-4 text-right">
                                     <div class="flex items-center justify-end gap-1.5">
                                         <button
                                             type="button"
                                             @click="openEditModal(cat)"
-                                            class="p-1.5 rounded-lg text-slate-600 hover:text-blue-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800 transition"
+                                            class="p-1.5 rounded-lg text-slate-600 hover:text-blue-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800 transition cursor-pointer"
                                             title="Ubah Kategori"
                                         >
                                             <Edit3 class="w-4 h-4" />
@@ -177,7 +188,7 @@ const deleteCategory = (cat) => {
                                         <button
                                             type="button"
                                             @click="deleteCategory(cat)"
-                                            class="p-1.5 rounded-lg text-slate-600 hover:text-rose-600 hover:bg-rose-50 dark:text-slate-300 dark:hover:bg-rose-950/40 transition"
+                                            class="p-1.5 rounded-lg text-slate-600 hover:text-rose-600 hover:bg-rose-50 dark:text-slate-300 dark:hover:bg-rose-950/40 transition cursor-pointer"
                                             title="Hapus Kategori"
                                         >
                                             <Trash2 class="w-4 h-4" />
@@ -188,6 +199,34 @@ const deleteCategory = (cat) => {
                         </tbody>
                     </table>
                 </div>
+
+                <!-- Pagination -->
+                <div
+                    v-if="categories.links && categories.links.length > 3"
+                    class="px-6 py-4 border-t border-slate-100 dark:border-slate-800 flex flex-col sm:flex-row items-center justify-between gap-3"
+                >
+                    <div class="text-xs text-slate-500">
+                        Menampilkan <strong class="text-slate-800 dark:text-slate-200">{{ categories.from || 0 }}</strong> –
+                        <strong class="text-slate-800 dark:text-slate-200">{{ categories.to || 0 }}</strong> dari
+                        <strong class="text-slate-800 dark:text-slate-200">{{ categories.total || 0 }}</strong> kategori
+                    </div>
+                    <div class="flex items-center gap-1">
+                        <template v-for="(link, idx) in categories.links" :key="idx">
+                            <Link
+                                v-if="link.url"
+                                :href="link.url"
+                                class="px-3 py-1.5 rounded-lg text-xs font-semibold transition"
+                                :class="link.active ? 'bg-blue-600 text-white shadow-xs' : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'"
+                                v-html="link.label"
+                            />
+                            <span
+                                v-else
+                                class="px-3 py-1.5 rounded-lg text-xs text-slate-400 dark:text-slate-600 select-none"
+                                v-html="link.label"
+                            />
+                        </template>
+                    </div>
+                </div>
             </div>
         </div>
 
@@ -195,7 +234,7 @@ const deleteCategory = (cat) => {
         <!-- MODAL TAMBAH / EDIT KATEGORI                                 -->
         <!-- ============================================================ -->
         <div
-            v-if="showModal"
+            v-if="showModal && canManage"
             class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs"
         >
             <div class="bg-white dark:bg-slate-900 rounded-2xl max-w-md w-full p-6 shadow-2xl border border-slate-200 dark:border-slate-800 space-y-4">
@@ -213,7 +252,7 @@ const deleteCategory = (cat) => {
                             </p>
                         </div>
                     </div>
-                    <button @click="showModal = false" class="p-1 rounded-lg text-slate-400 hover:text-slate-600">
+                    <button @click="showModal = false" class="p-1 rounded-lg text-slate-400 hover:text-slate-600 cursor-pointer">
                         <X class="w-5 h-5" />
                     </button>
                 </div>
@@ -239,7 +278,7 @@ const deleteCategory = (cat) => {
                         <select
                             v-model="form.seksi"
                             required
-                            class="w-full rounded-lg border-slate-300 dark:border-slate-700 dark:bg-slate-800 text-xs shadow-xs focus:ring-blue-500 focus:border-blue-500 py-2 px-3"
+                            class="w-full rounded-lg border-slate-300 dark:border-slate-700 dark:bg-slate-800 text-xs shadow-xs focus:ring-blue-500 focus:border-blue-500 py-2 px-3 cursor-pointer"
                         >
                             <option v-for="s in seksiList" :key="s" :value="s">{{ s }}</option>
                         </select>
@@ -249,14 +288,14 @@ const deleteCategory = (cat) => {
                         <button
                             type="button"
                             @click="showModal = false"
-                            class="px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100 dark:text-slate-300 rounded-lg"
+                            class="px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100 dark:text-slate-300 rounded-lg cursor-pointer"
                         >
                             Batal
                         </button>
                         <button
                             type="submit"
                             :disabled="form.processing"
-                            class="px-5 py-2 text-xs font-bold bg-blue-600 hover:bg-blue-500 text-white rounded-lg shadow-xs disabled:opacity-50"
+                            class="px-5 py-2 text-xs font-bold bg-blue-600 hover:bg-blue-500 text-white rounded-lg shadow-xs disabled:opacity-50 cursor-pointer"
                         >
                             {{ form.processing ? 'Menyimpan...' : 'Simpan Kategori' }}
                         </button>

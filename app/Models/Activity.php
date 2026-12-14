@@ -46,6 +46,6 @@ class Activity extends Model
 
     public function scopeDisetujui($query)
     {
-        return $query->where('status_validasi', 'Disetujui');
+        return $query->whereIn('status_validasi', ['Disetujui', 'Diterima']);
     }
 }

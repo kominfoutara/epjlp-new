@@ -20,9 +20,10 @@ class DashboardController extends Controller
         $today = Carbon::today()->toDateString();
         $currentMonth = Carbon::now()->format('Y-m');
 
+        // Evaluasi kehadiran (cutoff jam 5 sore untuk absensi/DL)
+        app(\App\Services\Attendance\AttendanceService::class)->evaluateCutoffAttendance();
+
         if ($user->isSuperadmin()) {
-            $validated = $request->validate(['periode' => ['nullable', 'date_format:Y-m']]);
-            $currentMonth = $validated['periode'] ?? $currentMonth;
             return $this->dashboardSuperadmin($user, $today, $currentMonth);
         }
 
@@ -35,10 +36,6 @@ class DashboardController extends Controller
 
     protected function dashboardPjlp(User $user, Request $request, string $today, string $currentMonth): Response
     {
-        $request->validate([
-            'tahun' => ['nullable', 'integer', 'between:1900,9999'],
-            'bulan' => ['nullable', 'in:all,1,2,3,4,5,6,7,8,9,10,11,12'],
-        ]);
         $year = (int) $request->input('tahun', Carbon::now()->year);
         // Jika parameter bulan ada (bisa 'all' atau '1'..'12'). Jika belum di-filter, default ke bulan berjalan saat ini.
         $hasMonthParam = $request->has('bulan');
@@ -51,13 +48,13 @@ class DashboardController extends Controller
 
         // Rekap absensi sesuai filter periode
         $attendanceQuery = Attendance::where('pin', $user->pin)
-            ->whereYear('tanggal', $year);
+            ->whereBetween('tanggal', ["{$year}-01-01", "{$year}-12-31"]);
 
         if ($month && $month !== 'all') {
             $mFormatted = sprintf('%02d', (int) $month);
-            $attendanceQuery->where('tanggal', 'like', "{$year}-{$mFormatted}%");
+            $attendanceQuery->whereMonth('tanggal', (int) $mFormatted);
         }
-        $monthlyAttendances = $attendanceQuery->get();
+        $monthlyAttendances = $attendanceQuery->get(['keterangan']);
 
         $attendanceStats = [
             'total_hadir' => $monthlyAttendances->where('keterangan', 'WFO')->count(),
@@ -70,8 +67,9 @@ class DashboardController extends Controller
 
         // Base Query Aktivitas Tahunan untuk PJLP ini
         $allYearActivities = Activity::where('user_id', $user->id)
-            ->whereYear('tanggal', $year)
-            ->get(['id', 'tanggal', 'status_validasi']);
+            ->whereBetween('tanggal', ["{$year}-01-01", "{$year}-12-31"])
+            ->get(['tanggal', 'status_validasi']);
+        $activitiesByMonth = $allYearActivities->groupBy(fn ($activity) => $activity->tanggal->month);
 
         // Data 12 bulan untuk perbandingan atau distribusi diagram batang
         $monthLabels = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
@@ -79,10 +77,7 @@ class DashboardController extends Controller
 
         $pjlpMonthlyStats = [];
         for ($m = 1; $m <= 12; $m++) {
-            $mFormatted = sprintf('%02d', $m);
-            $monthItems = $allYearActivities->filter(function ($act) use ($year, $mFormatted) {
-                return Carbon::parse($act->tanggal)->format('Y-m') === "{$year}-{$mFormatted}";
-            });
+            $monthItems = $activitiesByMonth->get($m, collect());
 
             $pjlpMonthlyStats[] = [
                 'bulan' => $m,
@@ -92,16 +87,12 @@ class DashboardController extends Controller
                 'disetujui' => $monthItems->whereIn('status_validasi', ['Disetujui', 'Diterima'])->count(),
                 'menunggu' => $monthItems->where('status_validasi', 'Menunggu')->count(),
                 'ditolak' => $monthItems->where('status_validasi', 'Ditolak')->count(),
-                'lainnya' => $monthItems->whereNotIn('status_validasi', ['Disetujui', 'Diterima', 'Menunggu', 'Ditolak'])->count(),
             ];
         }
 
         // Filter aktivitas sesuai pilihan bulan
         if ($month && $month !== 'all') {
-            $mFormatted = sprintf('%02d', (int) $month);
-            $filteredActivities = $allYearActivities->filter(function ($act) use ($year, $mFormatted) {
-                return Carbon::parse($act->tanggal)->format('Y-m') === "{$year}-{$mFormatted}";
-            });
+            $filteredActivities = $activitiesByMonth->get((int) $month, collect());
             $monthName = $monthFullNames[(int)$month - 1] ?? 'Bulan ' . $month;
             $currentMonthLabel = "{$monthName} {$year}";
         } else {
@@ -110,7 +101,6 @@ class DashboardController extends Controller
         }
 
         $totalActs = $filteredActivities->count();
-        // Legacy imported records use Diterima for approved activities.
         $disetujuiActs = $filteredActivities->whereIn('status_validasi', ['Disetujui', 'Diterima'])->count();
         $menungguActs = $filteredActivities->where('status_validasi', 'Menunggu')->count();
         $ditolakActs = $filteredActivities->where('status_validasi', 'Ditolak')->count();
@@ -120,7 +110,6 @@ class DashboardController extends Controller
             'disetujui' => $disetujuiActs,
             'menunggu' => $menungguActs,
             'ditolak' => $ditolakActs,
-            'lainnya' => $totalActs - $disetujuiActs - $menungguActs - $ditolakActs,
             'persen_disetujui' => $totalActs > 0 ? round(($disetujuiActs / $totalActs) * 100, 1) : 0,
             'persen_menunggu' => $totalActs > 0 ? round(($menungguActs / $totalActs) * 100, 1) : 0,
             'persen_ditolak' => $totalActs > 0 ? round(($ditolakActs / $totalActs) * 100, 1) : 0,
@@ -139,15 +128,14 @@ class DashboardController extends Controller
             ->limit(5)
             ->get();
 
+        // Hitung pengajuan Dinas Luar berstatus Menunggu untuk PJLP ini
+        $pendingDinasLuarCount = DinasLuar::where('user_id', $user->id)->menunggu()->count();
+        $totalDinasLuarUser = DinasLuar::where('user_id', $user->id)->count();
+
         // Available years
-        $allDates = Activity::where('user_id', $user->id)->pluck('tanggal');
-        $dbYears = $allDates->map(function ($d) {
-            try {
-                return (int) Carbon::parse($d)->format('Y');
-            } catch (\Throwable $e) {
-                return null;
-            }
-        })->filter()->unique()->all();
+        $dbYears = Activity::where('user_id', $user->id)
+            ->selectRaw('DISTINCT EXTRACT(YEAR FROM tanggal) AS year')
+            ->pluck('year')->map(fn ($value) => (int) $value)->all();
 
         $currentYr = Carbon::now()->year;
         $availableYears = collect(array_merge([$currentYr - 2, $currentYr - 1, $currentYr, $currentYr + 1], $dbYears))
@@ -164,6 +152,8 @@ class DashboardController extends Controller
             'pjlpMonthlyStats' => $pjlpMonthlyStats,
             'recentActivities' => $recentActivities,
             'recentDinasLuar' => $recentDinasLuar,
+            'pendingDinasLuarCount' => $pendingDinasLuarCount,
+            'totalDinasLuarUser' => $totalDinasLuarUser,
             'currentMonthLabel' => $currentMonthLabel,
             'filters' => [
                 'tahun' => (int) $year,
@@ -175,50 +165,84 @@ class DashboardController extends Controller
 
     protected function dashboardAdmin(User $user, string $today, string $currentMonth): Response
     {
-        request()->validate([
-            'tahun' => ['nullable', 'integer', 'between:1900,9999'],
-            'bulan' => ['nullable', 'in:all,1,2,3,4,5,6,7,8,9,10,11,12'],
-            'status' => ['nullable', 'in:all,Menunggu,Disetujui,Ditolak'],
-            'user_id' => ['nullable', 'integer'],
-            'kategori' => ['nullable', 'string', 'max:255'],
-            'search' => ['nullable', 'string', 'max:255'],
-        ]);
-        $year = (int) (request('tahun') ?: Carbon::now()->year);
+        $year = (int) request('tahun', Carbon::now()->year);
         $month = request('bulan'); // 'all', '1'..'12', or null
         $status = request('status'); // 'all', 'Menunggu', 'Disetujui', 'Ditolak', or null
         $selectedUserId = request('user_id');
         $selectedCategory = request('kategori');
+        $selectedSeksi = request('seksi');
         $search = request('search');
 
         $isKasi = $user->isKasi();
+        $isKasudin = $user->isKasudin();
         $pjlpQuery = User::pjlp()->active();
 
-        $pjlpUsers = $pjlpQuery->get();
-        if ($isKasi) {
-            $seksi = trim((string) $user->seksi);
-            $pjlpUsers = $pjlpUsers->filter(fn ($pjlp) => trim((string) User::normalizeSeksi($seksi)) !== ''
-                && User::isSameSeksi($seksi, trim((string) $pjlp->seksi)))->values();
+        if ($isKasi && $user->seksi) {
+            $pjlpQuery->seksi($user->seksi);
+        } elseif ($selectedSeksi && $selectedSeksi !== 'all') {
+            $cleanSeksi = trim(preg_replace('/^(seksi|subbagian)\s+/i', '', $selectedSeksi));
+            $pjlpQuery->where('seksi', 'like', "%{$cleanSeksi}%");
         }
+
+        $pjlpUsers = $pjlpQuery->get(['id', 'pin', 'nama_lengkap', 'seksi', 'posisi_pekerjaan']);
         $totalPjlp = $pjlpUsers->count();
-        $pjlpPins = $pjlpUsers->pluck('pin')->filter()->values();
         $pjlpUserIds = $pjlpUsers->pluck('id')->values();
 
-        // 1. Absensi Hari Ini untuk Seluruh PJLP dalam Seksi
-        $todayAttendances = Attendance::whereIn('pin', $pjlpPins)
-            ->whereDate('tanggal', $today)
-            ->get()
+        $allSeksi = Seksi::where('is_active', true)
+            ->where('nama', '!=', 'Pimpinan')
+            ->orderBy('id')
+            ->get();
+
+        // 1. Absensi Hari Ini untuk Seluruh PJLP (per Seksi & Realtime)
+        $todayPjlpPool = ! $isKasi && (! $selectedSeksi || $selectedSeksi === 'all')
+            ? $pjlpUsers
+            : User::pjlp()->active()->get(['id', 'pin', 'nama_lengkap', 'seksi', 'posisi_pekerjaan']);
+        if ($isKasi && $user->seksi) {
+            $cleanKasiSeksi = trim(preg_replace('/^(seksi|subbagian)\s+/i', '', $user->seksi));
+            $todayPjlpPool = $todayPjlpPool->filter(function ($u) use ($cleanKasiSeksi) {
+                return stripos($u->seksi, $cleanKasiSeksi) !== false;
+            });
+        }
+
+        $todayPins = $todayPjlpPool->pluck('pin')->filter()->values();
+        $todayUserIds = $todayPjlpPool->pluck('id')->values();
+
+        $todayAttendances = Attendance::whereIn('pin', $todayPins)
+            ->where('tanggal', $today)
+            ->get(['pin', 'keterangan', 'absen_masuk', 'absen_pulang'])
             ->keyBy('pin');
 
-        $todayList = $pjlpUsers->map(function ($u) use ($todayAttendances) {
+        $todayDl = DinasLuar::whereIn('user_id', $todayUserIds)
+            ->coversDate($today)
+            ->whereIn('status_verifikasi', ['Disetujui', 'Menunggu'])
+            ->latest('waktu')
+            ->get(['user_id', 'tipe', 'status_verifikasi', 'waktu'])
+            ->groupBy('user_id');
+
+        $todayList = $todayPjlpPool->map(function ($u) use ($todayAttendances, $todayDl) {
             $att = $todayAttendances->get($u->pin);
-            $ket = strtoupper(trim((string) ($att?->keterangan ?? '')));
-            if ($ket === '' || $ket === 'WFO') {
-                $ket = $att && ($att->absen_masuk || $att->absen_pulang) ? 'WFO' : 'BELUM HADIR';
+            $userDl = $todayDl->get($u->id)?->first();
+
+            $ket = 'BELUM HADIR';
+            if ($att?->absen_masuk) {
+                $ket = 'WFO';
+            } elseif ($att?->keterangan && !in_array($att->keterangan, ['Belum Ada Data', 'WFO'])) {
+                $ket = $att->keterangan;
+            } elseif ($userDl) {
+                if ($userDl->status_verifikasi === 'Menunggu') {
+                    $ket = $userDl->tipe . ' (Menunggu)';
+                } else {
+                    $ket = $userDl->tipe;
+                }
+            } elseif ($att) {
+                $ket = $att->keterangan ?? 'WFO';
             }
+
             return [
                 'id' => $u->id,
                 'nama_lengkap' => $u->nama_lengkap,
                 'posisi' => $u->posisi_pekerjaan,
+                'seksi' => $u->seksi,
                 'pin' => $u->pin,
                 'status' => $ket,
                 'masuk' => $att ? ($att->absen_masuk ?? '--:--:--') : '--:--:--',
@@ -226,19 +250,82 @@ class DashboardController extends Controller
             ];
         });
 
+        // Rekap Presensi Realtime per Seksi (WFO, DL, Sakit, Izin, Cuti, Belum Hadir)
+        $isWfo = fn($status) => $status === 'WFO';
+        $isDl = fn($status) => str_starts_with($status, 'DL');
+        $isSakit = fn($status) => str_starts_with($status, 'SAKIT');
+        $isIzin = fn($status) => str_starts_with($status, 'IZIN');
+        $isCuti = fn($status) => str_starts_with($status, 'CUTI');
+        $isBelumHadir = fn($status) => $status === 'BELUM HADIR' || $status === 'ALPA';
+
+        $bySeksiPresensi = $allSeksi->map(function ($s) use ($todayList, $isWfo, $isDl, $isSakit, $isIzin, $isCuti, $isBelumHadir) {
+            $rawSeksi = $s->nama;
+            $cleanSeksi = trim(preg_replace('/^(seksi|subbagian)\s+/i', '', $rawSeksi));
+            $normSeksi = User::normalizeSeksi($rawSeksi);
+
+            $members = $todayList->filter(function ($item) use ($rawSeksi, $cleanSeksi, $normSeksi) {
+                $userS = $item['seksi'] ?? '';
+                return $userS === $rawSeksi
+                    || $userS === $cleanSeksi
+                    || $userS === 'Seksi ' . $cleanSeksi
+                    || $userS === $normSeksi
+                    || (stripos($userS, $cleanSeksi) !== false);
+            });
+
+            $total = $members->count();
+            $wfo = $members->filter(fn($item) => $isWfo($item['status']))->count();
+            $dl = $members->filter(fn($item) => $isDl($item['status']))->count();
+            $sakit = $members->filter(fn($item) => $isSakit($item['status']))->count();
+            $izin = $members->filter(fn($item) => $isIzin($item['status']))->count();
+            $cuti = $members->filter(fn($item) => $isCuti($item['status']))->count();
+            $cutiSakit = $sakit + $izin + $cuti;
+            $belumHadir = $members->filter(fn($item) => $isBelumHadir($item['status']))->count();
+            $hadirCount = $wfo + $dl;
+            $persenHadir = $total > 0 ? round(($hadirCount / $total) * 100, 1) : 0;
+
+            return [
+                'id' => $s->id,
+                'nama' => $s->nama,
+                'seksi' => $s->nama,
+                'kode' => $s->kode,
+                'deskripsi' => $s->deskripsi,
+                'total_pjlp' => $total,
+                'wfo' => $wfo,
+                'dl' => $dl,
+                'sakit' => $sakit,
+                'izin' => $izin,
+                'cuti' => $cuti,
+                'cuti_sakit' => $cutiSakit,
+                'belum_hadir' => $belumHadir,
+                'hadir_count' => $hadirCount,
+                'persen_hadir' => $persenHadir,
+                'list' => $members->values(),
+            ];
+        });
+
+        if ($isKasi && $user->seksi) {
+            $cleanKasiSeksi = trim(preg_replace('/^(seksi|subbagian)\s+/i', '', $user->seksi));
+            $bySeksiPresensi = $bySeksiPresensi->filter(function ($item) use ($cleanKasiSeksi) {
+                return stripos($item['nama'], $cleanKasiSeksi) !== false;
+            });
+        }
+
         $todayStats = [
-            'total_hadir' => $todayList->where('status', 'WFO')->count(),
-            'total_dl' => $todayList->whereIn('status', ['DL AWAL', 'DL AKHIR', 'DL PENUH'])->count(),
-            'total_sakit' => $todayList->where('status', 'SAKIT')->count(),
-            'total_izin' => $todayList->filter(fn($item) => str_starts_with($item['status'], 'IZIN'))->count(),
-            'total_cuti' => $todayList->where('status', 'CUTI')->count(),
-            'total_belum_hadir' => $todayList->where('status', 'BELUM HADIR')->count(),
+            'total_pjlp' => $todayList->count(),
+            'total_hadir' => $todayList->filter(fn($item) => $isWfo($item['status']))->count(),
+            'total_dl' => $todayList->filter(fn($item) => $isDl($item['status']))->count(),
+            'total_sakit' => $todayList->filter(fn($item) => $isSakit($item['status']))->count(),
+            'total_izin' => $todayList->filter(fn($item) => $isIzin($item['status']))->count(),
+            'total_cuti' => $todayList->filter(fn($item) => $isCuti($item['status']))->count(),
+            'total_cuti_sakit' => $todayList->filter(fn($item) => $isSakit($item['status']) || $isIzin($item['status']) || $isCuti($item['status']))->count(),
+            'total_belum_hadir' => $todayList->filter(fn($item) => $isBelumHadir($item['status']))->count(),
+            'by_seksi' => $bySeksiPresensi->values(),
             'list' => $todayList->values(),
         ];
 
         // 2. Base Query Aktivitas Tahunan dalam Seksi
         $baseActivitiesQuery = Activity::whereIn('user_id', $pjlpUserIds)
-            ->whereYear('tanggal', $year);
+            ->whereBetween('tanggal', ["{$year}-01-01", "{$year}-12-31"]);
 
         if ($selectedUserId) {
             $baseActivitiesQuery->where('user_id', $selectedUserId);
@@ -246,29 +333,17 @@ class DashboardController extends Controller
         if ($selectedCategory && $selectedCategory !== 'all') {
             $baseActivitiesQuery->where('kategori', $selectedCategory);
         }
-        if ($search) {
-            $baseActivitiesQuery->where(function ($q) use ($search) {
-                $q->where('uraian', 'like', "%{$search}%")
-                    ->orWhere('kategori', 'like', "%{$search}%")
-                    ->orWhere('lokasi', 'like', "%{$search}%")
-                    ->orWhere('no', 'like', "%{$search}%")
-                    ->orWhereHas('user', fn ($uq) => $uq->where('nama_lengkap', 'like', "%{$search}%")
-                        ->orWhere('pin', 'like', "%{$search}%"));
-            });
-        }
 
         // Statistik Bulanan (1..12) untuk Chart
-        $allYearActivities = (clone $baseActivitiesQuery)->get(['id', 'tanggal', 'status_validasi']);
+        $allYearActivities = (clone $baseActivitiesQuery)->get(['tanggal', 'status_validasi']);
+        $activitiesByMonth = $allYearActivities->groupBy(fn ($activity) => $activity->tanggal->month);
 
         $monthLabels = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
         $monthFullNames = ['Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni', 'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'];
 
         $monthlyStats = [];
         for ($m = 1; $m <= 12; $m++) {
-            $mFormatted = sprintf('%02d', $m);
-            $monthItems = $allYearActivities->filter(function ($act) use ($year, $mFormatted) {
-                return Carbon::parse($act->tanggal)->format('Y-m') === "{$year}-{$mFormatted}";
-            });
+            $monthItems = $activitiesByMonth->get($m, collect());
 
             $monthlyStats[] = [
                 'bulan' => $m,
@@ -278,7 +353,6 @@ class DashboardController extends Controller
                 'diterima' => $monthItems->whereIn('status_validasi', ['Disetujui', 'Diterima'])->count(),
                 'menunggu' => $monthItems->where('status_validasi', 'Menunggu')->count(),
                 'ditolak' => $monthItems->where('status_validasi', 'Ditolak')->count(),
-                'lainnya' => $monthItems->whereNotIn('status_validasi', ['Disetujui', 'Diterima', 'Menunggu', 'Ditolak'])->count(),
             ];
         }
 
@@ -287,15 +361,12 @@ class DashboardController extends Controller
         $secondMonth = collect($monthlyStats)->sortByDesc('total')->skip(1)->first();
         $insightText = $highestMonth && $highestMonth['total'] > 0
             ? "Puncak volume pelaporan tertinggi tercatat pada bulan {$highestMonth['nama']} ({$highestMonth['total']})" . ($secondMonth && $secondMonth['total'] > 0 ? " dan {$secondMonth['nama']} ({$secondMonth['total']})." : ".")
-            : "Belum ada aktivitas untuk tahun dan filter yang dipilih.";
+            : "Data pelaporan aktivitas tersinkronisasi dengan target KAK.";
 
         // KPI Keseluruhan (Tergantung filter bulan jika ada)
-        $kpiPool = (clone $allYearActivities);
+        $kpiPool = $allYearActivities;
         if ($month && $month !== 'all') {
-            $mFormatted = sprintf('%02d', (int)$month);
-            $kpiPool = $kpiPool->filter(function ($act) use ($year, $mFormatted) {
-                return Carbon::parse($act->tanggal)->format('Y-m') === "{$year}-{$mFormatted}";
-            });
+            $kpiPool = $activitiesByMonth->get((int) $month, collect());
         }
 
         $totalKpi = $kpiPool->count();
@@ -311,54 +382,342 @@ class DashboardController extends Controller
             'persen_diterima' => $totalKpi > 0 ? round(($diterimaKpi / $totalKpi) * 100, 1) : 0,
             'persen_menunggu' => $totalKpi > 0 ? round(($menungguKpi / $totalKpi) * 100, 1) : 0,
             'persen_ditolak' => $totalKpi > 0 ? round(($ditolakKpi / $totalKpi) * 100, 1) : 0,
-            'lainnya' => $totalKpi - $diterimaKpi - $menungguKpi - $ditolakKpi,
+            'target_tahunan' => 4460,
+            'persen_target' => min(100, round(($totalKpi / max(1, 4460)) * 100, 1)),
             'insight_text' => $insightText,
         ];
 
+        // 2b. Detail Status Aktivitas per Seksi (Khusus untuk Kasudin sebagai pimpinan pemantau seluruh seksi)
+        $seksiActivityStats = [];
+        if ($isKasudin) {
+            $seksiActsQuery = Activity::join('users', 'aktivitas.user_id', '=', 'users.id')
+                ->whereBetween('aktivitas.tanggal', ["{$year}-01-01", "{$year}-12-31"]);
+
+            if ($month && $month !== 'all') {
+                $mFormatted = sprintf('%02d', (int)$month);
+                $seksiActsQuery->whereMonth('aktivitas.tanggal', (int) $mFormatted);
+            }
+
+            $allPeriodActivities = $seksiActsQuery->select([
+                'aktivitas.status_validasi',
+                'users.seksi',
+            ])->get();
+
+            $seksiActivityStats = $allSeksi->map(function ($s) use ($allPeriodActivities, $todayPjlpPool) {
+                $rawSeksi = $s->nama;
+                $cleanSeksi = trim(preg_replace('/^(seksi|subbagian)\s+/i', '', $rawSeksi));
+                $normSeksi = User::normalizeSeksi($rawSeksi);
+
+                $matchedActs = $allPeriodActivities->filter(function ($item) use ($rawSeksi, $cleanSeksi, $normSeksi) {
+                    $userS = $item->seksi ?? '';
+                    return $userS === $rawSeksi
+                        || $userS === $cleanSeksi
+                        || $userS === 'Seksi ' . $cleanSeksi
+                        || $userS === $normSeksi
+                        || (stripos($userS, $cleanSeksi) !== false);
+                });
+
+                $total = $matchedActs->count();
+                $menunggu = $matchedActs->where('status_validasi', 'Menunggu')->count();
+                $disetujui = $matchedActs->whereIn('status_validasi', ['Disetujui', 'Diterima'])->count();
+                $ditolak = $matchedActs->where('status_validasi', 'Ditolak')->count();
+
+                $pjlpCount = $todayPjlpPool->filter(function ($pjlp) use ($rawSeksi, $cleanSeksi, $normSeksi) {
+                    $seksi = $pjlp->seksi ?? '';
+                    return $seksi === $rawSeksi
+                        || $seksi === $cleanSeksi
+                        || $seksi === 'Seksi ' . $cleanSeksi
+                        || $seksi === $normSeksi
+                        || stripos($seksi, $cleanSeksi) !== false;
+                })->count();
+
+                return [
+                    'id' => $s->id,
+                    'nama' => $s->nama,
+                    'seksi' => $s->nama,
+                    'kode' => $s->kode,
+                    'deskripsi' => $s->deskripsi,
+                    'pjlp_count' => $pjlpCount,
+                    'menunggu' => $menunggu,
+                    'disetujui' => $disetujui,
+                    'ditolak' => $ditolak,
+                    'total' => $total,
+                    'persen_disetujui' => $total > 0 ? round(($disetujui / $total) * 100, 1) : 0,
+                ];
+            })->values();
+        }
+
         // 3. Work Queue Tabel Aktivitas
-        $tableQuery = (clone $baseActivitiesQuery)->with(['user:id,nama_lengkap,seksi,posisi_pekerjaan,pin']);
+        $tableQuery = Activity::with(['user:id,nama_lengkap,seksi,posisi_pekerjaan,pin'])
+            ->whereIn('user_id', $pjlpUserIds)
+            ->whereBetween('tanggal', ["{$year}-01-01", "{$year}-12-31"]);
 
         if ($month && $month !== 'all') {
             $mFormatted = sprintf('%02d', (int)$month);
-            $tableQuery->where('tanggal', 'like', "{$year}-{$mFormatted}%");
+            $tableQuery->whereMonth('tanggal', (int) $mFormatted);
         }
         if ($status && $status !== 'all') {
-            $tableQuery->whereIn('status_validasi', $status === 'Disetujui' ? ['Disetujui', 'Diterima'] : [$status]);
+            $tableQuery->whereIn('status_validasi', in_array($status, ['Diterima', 'Disetujui'], true) ? ['Diterima', 'Disetujui'] : [$status]);
         }
+        if ($selectedSeksi && $selectedSeksi !== 'all') {
+            $cleanSeksi = trim(preg_replace('/^(seksi|subbagian)\s+/i', '', $selectedSeksi));
+            $tableQuery->whereHas('user', function ($qu) use ($cleanSeksi) {
+                $qu->where('seksi', 'like', "%{$cleanSeksi}%");
+            });
+        }
+        if ($selectedUserId) {
+            $tableQuery->where('user_id', $selectedUserId);
+        }
+        if ($selectedCategory && $selectedCategory !== 'all') {
+            $tableQuery->where('kategori', $selectedCategory);
+        }
+        if ($search) {
+            $tableQuery->where(function ($q) use ($search) {
+                $q->where('uraian', 'like', "%{$search}%")
+                  ->orWhere('kategori', 'like', "%{$search}%")
+                  ->orWhere('lokasi', 'like', "%{$search}%")
+                  ->orWhere('no', 'like', "%{$search}%")
+                  ->orWhereHas('user', function ($qu) use ($search) {
+                      $qu->where('nama_lengkap', 'like', "%{$search}%")
+                         ->orWhere('pin', 'like', "%{$search}%");
+                  });
+            });
+        }
+
         $activities = $tableQuery->orderBy('tanggal', 'desc')
             ->orderBy('jam_mulai', 'desc')
             ->paginate(10)
+            ->onEachSide(1)
             ->withQueryString();
 
         // 4. Pending Dinas Luar
-        $pendingDinasLuarQuery = DinasLuar::with('user:id,nama_lengkap,seksi,posisi_pekerjaan')
+        $pendingDinasLuar = DinasLuar::with('user:id,nama_lengkap,seksi,posisi_pekerjaan')
             ->whereIn('user_id', $pjlpUserIds)
-            ->where('status_verifikasi', 'Menunggu');
-        $pendingDinasLuarCount = (clone $pendingDinasLuarQuery)->count();
-        $pendingDinasLuar = $pendingDinasLuarQuery->orderBy('waktu', 'desc')
+            ->where('status_verifikasi', 'Menunggu')
+            ->orderBy('waktu', 'desc')
             ->limit(10)
             ->get();
 
-        $categories = Activity::whereIn('user_id', $pjlpUserIds)
+        if ($isKasi && $user->seksi) {
+            $cleanKasiSeksi = trim(preg_replace('/^(seksi|subbagian)\s+/i', '', $user->seksi));
+            $masterCategories = \App\Models\ActivityCategory::where(function ($q) use ($user, $cleanKasiSeksi) {
+                $q->where('seksi', $user->seksi)
+                  ->orWhere('seksi', $cleanKasiSeksi)
+                  ->orWhere('seksi', 'Seksi ' . $cleanKasiSeksi)
+                  ->orWhere('seksi', 'Seksi ' . strtoupper($cleanKasiSeksi))
+                  ->orWhere('seksi', 'like', '%' . $cleanKasiSeksi . '%');
+            })->pluck('nama')->toArray();
+        } else {
+            $masterCategories = \App\Models\ActivityCategory::pluck('nama')->toArray();
+        }
+
+        $usedCategories = Activity::whereIn('user_id', $pjlpUserIds)
             ->whereNotNull('kategori')
             ->distinct()
-            ->pluck('kategori');
+            ->pluck('kategori')
+            ->toArray();
+
+        $categories = collect(array_merge($masterCategories, $usedCategories))
+            ->filter()
+            ->unique()
+            ->sort()
+            ->values();
+
+        // Data Analitik Dashboard (Sesuai Layout Visual: Distribusi Kategori, Tren Tahunan, Status Validasi, Top 5 Kategori, Top 5 Seksi)
+        $trendQuery = Activity::join('users', 'aktivitas.user_id', '=', 'users.id')
+            ->whereIn('aktivitas.user_id', $pjlpUserIds)
+            ->whereBetween('aktivitas.tanggal', ["{$year}-01-01", "{$year}-12-31"]);
+
+        if ($month && $month !== 'all') {
+            $mFormatted = sprintf('%02d', (int) $month);
+            $trendQuery->whereMonth('aktivitas.tanggal', (int) $mFormatted);
+        }
+
+        if ($selectedUserId) {
+            $trendQuery->where('aktivitas.user_id', $selectedUserId);
+        }
+
+        $allTrendActivities = $trendQuery->select([
+            'aktivitas.kategori',
+            'aktivitas.status_validasi',
+            'users.seksi',
+        ])->get();
+
+        $totalTrendActivities = $allTrendActivities->count();
+
+        // 1. Distribusi Aktivitas per Kategori (Card 1) & Top 5 Kategori (Card 4)
+        $catCounts = [];
+        foreach ($allTrendActivities as $act) {
+            $k = trim($act->kategori ?? '');
+            if ($k === '') $k = 'Tanpa Kategori';
+            $catCounts[$k] = ($catCounts[$k] ?? 0) + 1;
+        }
+        arsort($catCounts);
+
+        $categoryDistribution = [];
+        $topCategories = [];
+        $cRank = 1;
+        foreach ($catCounts as $cName => $cCount) {
+            $pct = $totalTrendActivities > 0 ? round(($cCount / $totalTrendActivities) * 100, 1) : 0;
+            $catItem = [
+                'rank' => $cRank,
+                'nama' => $cName,
+                'total' => $cCount,
+                'persentase' => $pct,
+            ];
+            $categoryDistribution[] = $catItem;
+            if ($cRank <= 5) {
+                $topCategories[] = $catItem;
+            }
+            $cRank++;
+        }
+
+        // 2. Status Validasi (Card 3)
+        $vDisetujui = $allTrendActivities->whereIn('status_validasi', ['Disetujui', 'Diterima'])->count();
+        $vDitolak = $allTrendActivities->where('status_validasi', 'Ditolak')->count();
+        $vMenunggu = $allTrendActivities->where('status_validasi', 'Menunggu')->count();
+        $vLainnya = max(0, $totalTrendActivities - ($vDisetujui + $vDitolak + $vMenunggu));
+
+        $validationStats = [
+            'total' => $totalTrendActivities,
+            'disetujui' => $vDisetujui,
+            'persen_disetujui' => $totalTrendActivities > 0 ? round(($vDisetujui / $totalTrendActivities) * 100, 1) : 0,
+            'ditolak' => $vDitolak,
+            'persen_ditolak' => $totalTrendActivities > 0 ? round(($vDitolak / $totalTrendActivities) * 100, 1) : 0,
+            'menunggu' => $vMenunggu,
+            'persen_menunggu' => $totalTrendActivities > 0 ? round(($vMenunggu / $totalTrendActivities) * 100, 1) : 0,
+            'lainnya' => $vLainnya,
+            'persen_lainnya' => $totalTrendActivities > 0 ? round(($vLainnya / $totalTrendActivities) * 100, 1) : 0,
+        ];
+
+        // 3. Top 5 Seksi (Card 5)
+        $allKnownSeksi = ['KIP', 'Astik', 'ID', 'Pimpinan', 'Tata Usaha'];
+        $dbSeksiNames = $allSeksi->pluck('nama')->toArray();
+        $mergedSeksiNames = collect(array_merge($allKnownSeksi, $dbSeksiNames))->unique()->values();
+
+        $seksiCounts = [];
+        foreach ($mergedSeksiNames as $sName) {
+            $cleanS = trim(preg_replace('/^(seksi|subbagian)\s+/i', '', $sName));
+            $normS = User::normalizeSeksi($sName);
+
+            $matched = $allTrendActivities->filter(function ($item) use ($sName, $cleanS, $normS) {
+                $uS = $item->seksi ?? '';
+                return $uS === $sName
+                    || $uS === $cleanS
+                    || $uS === 'Seksi ' . $cleanS
+                    || $uS === $normS
+                    || (stripos($uS, $cleanS) !== false);
+            });
+            $seksiCounts[$sName] = $matched->count();
+        }
+        arsort($seksiCounts);
+
+        $topSeksi = [];
+        $sRank = 1;
+        foreach ($seksiCounts as $sName => $sCount) {
+            if ($sRank > 5) break;
+            $topSeksi[] = [
+                'rank' => $sRank,
+                'nama' => $sName,
+                'total' => $sCount,
+            ];
+            $sRank++;
+        }
+
+        // Tren Kategori per Seksi (ASTIK, KIP, ID)
+        $seksiCategoryTrends = $allSeksi->map(function ($s) use ($allTrendActivities, $user) {
+            $rawSeksi = $s->nama;
+            $cleanSeksi = trim(preg_replace('/^(seksi|subbagian)\s+/i', '', $rawSeksi));
+            $normSeksi = User::normalizeSeksi($rawSeksi);
+
+            $seksiActs = $allTrendActivities->filter(function ($item) use ($rawSeksi, $cleanSeksi, $normSeksi) {
+                $userS = $item->seksi ?? '';
+                return $userS === $rawSeksi
+                    || $userS === $cleanSeksi
+                    || $userS === 'Seksi ' . $cleanSeksi
+                    || $userS === $normSeksi
+                    || (stripos($userS, $cleanSeksi) !== false);
+            });
+
+            $totalSeksi = $seksiActs->count();
+
+            $catCounts = [];
+            foreach ($seksiActs as $act) {
+                $k = trim($act->kategori ?? '');
+                if ($k === '') continue;
+                $catCounts[$k] = ($catCounts[$k] ?? 0) + 1;
+            }
+
+            arsort($catCounts);
+
+            $topCategory = null;
+            $rankedList = [];
+            $rank = 1;
+
+            foreach ($catCounts as $catName => $count) {
+                $pct = $totalSeksi > 0 ? round(($count / $totalSeksi) * 100, 1) : 0;
+                $item = [
+                    'rank' => $rank,
+                    'nama' => $catName,
+                    'total' => $count,
+                    'persentase' => $pct,
+                ];
+                if ($rank === 1) {
+                    $topCategory = $item;
+                }
+                if ($rank <= 5) {
+                    $rankedList[] = $item;
+                }
+                $rank++;
+            }
+
+            $isMySeksi = false;
+            if ($user->seksi) {
+                $cleanUserSeksi = trim(preg_replace('/^(seksi|subbagian)\s+/i', '', $user->seksi));
+                $isMySeksi = (stripos($rawSeksi, $cleanUserSeksi) !== false);
+            }
+
+            return [
+                'id' => $s->id,
+                'nama' => $s->nama,
+                'kode' => $s->kode,
+                'deskripsi' => $s->deskripsi,
+                'total_aktivitas' => $totalSeksi,
+                'top_kategori' => $topCategory,
+                'kategori_list' => $rankedList,
+                'is_my_seksi' => $isMySeksi,
+            ];
+        })->filter(function ($item) {
+            return $item['total_aktivitas'] > 0 || in_array($item['kode'] ?? '', ['ASTIK', 'KIP', 'ID']);
+        })->values();
+
+        $periodLabel = is_numeric($month) && (int) $month >= 1 && (int) $month <= 12
+            ? $monthFullNames[(int) $month - 1] . " {$year}"
+            : "Tahun {$year}";
 
         return Inertia::render('Dashboard', [
             'role' => $user->role,
+            'isKasudin' => $isKasudin,
+            'canValidate' => !$isKasudin && ($user->isKasi() || $user->isSuperadmin()),
             'userSeksi' => $user->seksi,
-            'currentMonthLabel' => $month && $month !== 'all'
-                ? ($monthFullNames[(int) $month - 1] . ' ' . $year)
-                : 'Tahun ' . $year . ' (Semua Bulan)',
+            'currentMonthLabel' => $periodLabel,
             'filters' => [
                 'tahun' => $year,
                 'bulan' => $month ?? 'all',
                 'status' => $status ?? 'all',
+                'seksi' => $selectedSeksi ?? 'all',
                 'user_id' => $selectedUserId,
                 'kategori' => $selectedCategory ?? 'all',
                 'search' => $search ?? '',
             ],
             'kpiStats' => $kpiStats,
+            'seksiActivityStats' => $seksiActivityStats,
+            'seksiCategoryTrends' => $seksiCategoryTrends,
+            'categoryDistribution' => $categoryDistribution,
+            'topCategories' => $topCategories,
+            'validationStats' => $validationStats,
+            'topSeksi' => $isKasudin ? $topSeksi : [],
+            'seksiList' => $isKasudin ? $allSeksi->pluck('nama')->values() : [],
             'monthlyStats' => $monthlyStats,
             'todayStats' => $todayStats,
             'activities' => $activities,
@@ -370,7 +729,7 @@ class DashboardController extends Controller
             ]),
             'categories' => $categories,
             'pendingDinasLuar' => $pendingDinasLuar,
-            'pendingDinasLuarCount' => $pendingDinasLuarCount,
+            'pendingDinasLuarCount' => $pendingDinasLuar->count(),
             'totalPjlp' => $totalPjlp,
             'systemStatus' => [
                 'is_live' => true,
@@ -382,18 +741,25 @@ class DashboardController extends Controller
 
     protected function dashboardSuperadmin(User $user, string $today, string $currentMonth): Response
     {
-        $allUsers = User::orderBy('id')->get();
+        $allUsers = User::query()->get(['id', 'role', 'status_user', 'seksi', 'pin', 'nama_lengkap']);
         $totalUsers = $allUsers->count();
         $activeUsers = $allUsers->where('status_user', 'Aktif')->count();
         $inactiveUsers = $totalUsers - $activeUsers;
 
-        $sectionKey = fn (?string $name) => mb_strtolower(
-            trim((string) User::normalizeSeksi(trim((string) $name)))
-        );
-        $usersBySeksi = $allUsers->groupBy(fn ($u) => $sectionKey($u->seksi));
-        $countId = $usersBySeksi->get('id', collect())->count();
-        $countAstik = $usersBySeksi->get('astik', collect())->count();
-        $countKip = $usersBySeksi->get('kip', collect())->count();
+        $countId = $allUsers->filter(function ($u) {
+            $s = trim($u->seksi ?? '');
+            return $s === 'Seksi ID' || $s === 'ID' || preg_match('/\bID\b/i', $s);
+        })->count();
+
+        $countAstik = $allUsers->filter(function ($u) {
+            $s = trim($u->seksi ?? '');
+            return $s === 'Seksi ASTIK' || $s === 'ASTIK' || stripos($s, 'ASTIK') !== false;
+        })->count();
+
+        $countKip = $allUsers->filter(function ($u) {
+            $s = trim($u->seksi ?? '');
+            return $s === 'Seksi KIP' || $s === 'KIP' || stripos($s, 'KIP') !== false;
+        })->count();
 
         $userBreakdown = [
             'total' => $totalUsers,
@@ -412,8 +778,8 @@ class DashboardController extends Controller
         $pjlpUsers = $allUsers->where('role', 'PJLP');
         $pjlpPins = $pjlpUsers->pluck('pin')->filter()->values();
         $todayAttendances = Attendance::whereIn('pin', $pjlpPins)
-            ->whereDate('tanggal', $today)
-            ->get()
+            ->where('tanggal', $today)
+            ->get(['pin', 'keterangan'])
             ->keyBy('pin');
 
         $todayPresence = [
@@ -442,17 +808,15 @@ class DashboardController extends Controller
 
         // Seksi Overview with Attendance per Seksi
         $allSeksi = Seksi::orderBy('nama')->get();
-        $seksiOverview = $allSeksi->map(function ($s) use ($usersBySeksi, $sectionKey, $todayAttendances) {
-            $key = $sectionKey($s->nama);
-            $members = $key !== '' ? $usersBySeksi->get($key, collect()) : collect();
+        $seksiOverview = $allSeksi->map(function ($s) use ($allUsers, $todayAttendances) {
+            $members = $allUsers->where('seksi', $s->nama);
             $pjlpMembers = $members->where('role', 'PJLP');
             $pjlpCount = $pjlpMembers->count();
             $kasi = $members->firstWhere('role', 'Kasi');
 
             $hadirCount = 0;
             foreach ($pjlpMembers as $pjlp) {
-                $attendance = $pjlp->pin ? $todayAttendances->get($pjlp->pin) : null;
-                if ($attendance && ($attendance->absen_masuk || $attendance->absen_pulang)) {
+                if ($pjlp->pin && $todayAttendances->has($pjlp->pin)) {
                     $hadirCount++;
                 }
             }
@@ -460,6 +824,7 @@ class DashboardController extends Controller
             return [
                 'id' => $s->id,
                 'nama' => $s->nama,
+                'seksi' => $s->nama,
                 'kode' => $s->kode,
                 'deskripsi' => $s->deskripsi,
                 'is_active' => (bool)$s->is_active,
@@ -471,42 +836,17 @@ class DashboardController extends Controller
         });
 
         // Activities Overview
-        $periodStart = Carbon::createFromFormat('!Y-m', $currentMonth);
-        $activitiesThisMonth = Activity::whereBetween('tanggal', [$periodStart->toDateString(), $periodStart->copy()->endOfMonth()->toDateString()])
-            ->get(['id', 'user_id', 'kategori', 'status_validasi']);
+        $monthStart = Carbon::createFromFormat('!Y-m', $currentMonth);
+        $activitiesThisMonth = Activity::whereBetween('tanggal', [$monthStart->toDateString(), $monthStart->copy()->endOfMonth()->toDateString()])
+            ->get(['status_validasi']);
         $allActivitiesCount = Activity::count();
         $activityStats = [
             'total_all_time' => $allActivitiesCount,
             'total_month' => $activitiesThisMonth->count(),
-            'disetujui' => $activitiesThisMonth->where('status_validasi', 'Disetujui')->count(),
+            'disetujui' => $activitiesThisMonth->whereIn('status_validasi', ['Disetujui', 'Diterima'])->count(),
             'menunggu' => $activitiesThisMonth->where('status_validasi', 'Menunggu')->count(),
             'ditolak' => $activitiesThisMonth->where('status_validasi', 'Ditolak')->count(),
         ];
-
-        $categories = $activitiesThisMonth->groupBy(fn ($a) => trim((string) $a->kategori) ?: 'Tanpa kategori')
-            ->map(fn ($items, $name) => ['name' => $name, 'count' => $items->count()])
-            ->sortBy([['count', 'desc'], ['name', 'asc']])->values();
-        $usersById = $allUsers->keyBy('id');
-        $sectionActivityCounts = $activitiesThisMonth->groupBy(fn ($a) => $sectionKey($usersById->get($a->user_id)?->seksi))
-            ->map->count();
-        $topSections = $allSeksi->map(fn ($s) => [
-            'name' => $s->nama,
-            'count' => $sectionActivityCounts->get($sectionKey($s->nama), 0),
-        ])->sortBy([['count', 'desc'], ['name', 'asc']])->take(5)->values();
-        $yearCounts = Activity::whereBetween('tanggal', [
-            $periodStart->copy()->startOfYear()->toDateString(),
-            $periodStart->copy()->endOfYear()->toDateString(),
-        ])->select('tanggal')->selectRaw('COUNT(*) as total')->groupBy('tanggal')->get()
-            ->groupBy(fn ($row) => (int) $row->tanggal->format('n'))
-            ->map(fn ($rows) => (int) $rows->sum('total'));
-        $trend = collect(range(1, 12))->map(fn ($month) => [
-            'month' => $month,
-            'count' => $yearCounts->get($month, 0),
-        ]);
-        $scanCount = $pjlpUsers->filter(function ($pjlp) use ($todayAttendances) {
-            $att = $pjlp->pin ? $todayAttendances->get($pjlp->pin) : null;
-            return $att && ($att->absen_masuk || $att->absen_pulang);
-        })->count();
 
         // Recent Registered/Updated Users with Official Government Employee Attributes
         $recentUsers = User::orderBy('updated_at', 'desc')
@@ -548,13 +888,6 @@ class DashboardController extends Controller
             'userSeksi' => $user->seksi ?? 'Subbagian Tata Usaha',
             'currentMonthLabel' => Carbon::now()->translatedFormat('F Y'),
             'superadminData' => [
-                'period' => $currentMonth,
-                'periodLabel' => $periodStart->locale('id')->translatedFormat('F Y'),
-                'today' => $today,
-                'scanCount' => $scanCount,
-                'categories' => $categories,
-                'trend' => $trend,
-                'topSections' => $topSections,
                 'userBreakdown' => $userBreakdown,
                 'seksiOverview' => $seksiOverview,
                 'todayPresence' => $todayPresence,

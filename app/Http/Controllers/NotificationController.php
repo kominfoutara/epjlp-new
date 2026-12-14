@@ -2,8 +2,11 @@
 
 namespace App\Http\Controllers;
 
+use App\Models\Activity;
 use App\Models\AppNotification;
+use App\Models\DinasLuar;
 use App\Models\IssueReport;
+use App\Models\RegistrationSubmission;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Inertia\Inertia;
@@ -40,7 +43,7 @@ class NotificationController extends Controller
     }
 
     /**
-     * Lightweight endpoint for real-time polling.
+     * Ambil ringkasan notifikasi saat layout dibuka atau panel diminta pengguna.
      */
     public function unreadCount(Request $request): JsonResponse
     {
@@ -57,14 +60,38 @@ class NotificationController extends Controller
             : IssueReport::where('user_id', $user->id)->whereIn('status', ['Menunggu', 'Diproses'])->count();
 
         $pendingSubmissionsCount = $user->isSuperadmin()
-            ? \App\Models\RegistrationSubmission::where('status', 'pending')->count()
+            ? RegistrationSubmission::where('status', 'pending')->count()
             : 0;
+
+        $pendingActivitiesCount = 0;
+        $pendingDinasLuarCount = 0;
+
+        if ($user->isKasi()) {
+            $pendingActivitiesCount = Activity::whereHas('user', fn($q) => $q->where('seksi', $user->seksi))
+                ->menunggu()
+                ->count();
+            $pendingDinasLuarCount = DinasLuar::whereHas('user', fn($q) => $q->where('seksi', $user->seksi))
+                ->menunggu()
+                ->count();
+        } elseif ($user->isSuperadmin() || $user->isKasudin()) {
+            $pendingActivitiesCount = Activity::menunggu()->count();
+            $pendingDinasLuarCount = DinasLuar::menunggu()->count();
+        } elseif ($user->isPjlp()) {
+            $pendingActivitiesCount = Activity::where('user_id', $user->id)
+                ->menunggu()
+                ->count();
+            $pendingDinasLuarCount = DinasLuar::where('user_id', $user->id)
+                ->menunggu()
+                ->count();
+        }
 
         return response()->json([
             'unread_count' => $unreadCount,
             'latest' => $latest,
             'pending_issues_count' => $pendingIssuesCount,
             'pending_submissions_count' => $pendingSubmissionsCount,
+            'pending_activities_count' => $pendingActivitiesCount,
+            'pending_dinas_luar_count' => $pendingDinasLuarCount,
         ]);
     }
 

@@ -1,7 +1,8 @@
 <script setup>
-import { ref, computed } from 'vue';
+import { ref, computed, onMounted, onUnmounted } from 'vue';
 import AuthenticatedLayout from '@/Layouts/AuthenticatedLayout.vue';
 import { Head, router, Link, usePage } from '@inertiajs/vue3';
+import ActivityExportModal from '@/Components/ActivityExportModal.vue';
 
 const props = defineProps({
     activities: Object,
@@ -16,6 +17,33 @@ const currentUser = computed(() => page.props.auth?.user || {});
 
 // State filter
 const filterMonth = ref(props.filters?.bulan || new Date().toISOString().slice(0, 7));
+const parseFilterMonth = (val) => (val && val.includes('-') ? val.split('-')[1] : String(new Date().getMonth() + 1).padStart(2, '0'));
+const parseFilterYear = (val) => (val && val.includes('-') ? val.split('-')[0] : String(new Date().getFullYear()));
+
+const selectedMonth = ref(parseFilterMonth(filterMonth.value));
+const selectedYear = ref(parseFilterYear(filterMonth.value));
+
+const monthsList = [
+    { value: '01', label: 'Januari' },
+    { value: '02', label: 'Februari' },
+    { value: '03', label: 'Maret' },
+    { value: '04', label: 'April' },
+    { value: '05', label: 'Mei' },
+    { value: '06', label: 'Juni' },
+    { value: '07', label: 'Juli' },
+    { value: '08', label: 'Agustus' },
+    { value: '09', label: 'September' },
+    { value: '10', label: 'Oktober' },
+    { value: '11', label: 'November' },
+    { value: '12', label: 'Desember' },
+];
+const curYearNow = new Date().getFullYear();
+const availableYears = [curYearNow - 2, curYearNow - 1, curYearNow, curYearNow + 1];
+
+const onPeriodFilterChange = () => {
+    filterMonth.value = `${selectedYear.value}-${selectedMonth.value}`;
+    applyFilter();
+};
 const filterSeksi = ref(props.filters?.seksi || '');
 const filterUserId = ref(props.filters?.user_id || '');
 const filterStatus = ref(props.filters?.status || '');
@@ -67,27 +95,13 @@ const isFiltered = computed(() => {
     );
 });
 
-// Fitur Export Rekap Aktivitas Excel & PDF
-const getExportQueryString = () => {
-    const params = new URLSearchParams();
-    if (filterMonth.value) params.append('bulan', filterMonth.value);
-    if (filterSeksi.value && filterSeksi.value !== 'all') params.append('seksi', filterSeksi.value);
-    if (filterUserId.value && filterUserId.value !== 'all') params.append('user_id', filterUserId.value);
-    if (filterStatus.value && filterStatus.value !== 'all') params.append('status', filterStatus.value);
-    if (search.value) params.append('search', search.value);
-    return params.toString();
-};
+// Fitur Export Rekap Aktivitas Excel & PDF dengan Modal Pemilihan Tanggal
+const showExportModal = ref(false);
+const exportModalFormat = ref('excel');
 
-const exportExcel = () => {
-    const qs = getExportQueryString();
-    const url = route('activity.export.excel') + (qs ? `?${qs}` : '');
-    window.open(url, '_blank');
-};
-
-const exportPdf = () => {
-    const qs = getExportQueryString();
-    const url = route('activity.export.pdf') + (qs ? `?${qs}` : '');
-    window.open(url, '_blank');
+const openExportModal = (fmt = 'excel') => {
+    exportModalFormat.value = fmt;
+    showExportModal.value = true;
 };
 
 // State Lightbox Photo Viewer
@@ -196,6 +210,45 @@ const getFileList = (lampiranStr) => {
     if (!lampiranStr) return [];
     return lampiranStr.split(',').map(f => f.trim()).filter(Boolean);
 };
+
+// Realtime Auto-Sync Background
+let autoSyncTimer = null;
+let handleVisibilityChange = null;
+let handleFocus = null;
+let handleAppNotification = null;
+
+const triggerRealtimeSync = () => {
+    if (showDetailModal.value || showPhotoViewer.value) return;
+    router.reload({
+        only: ['activities', 'stats'],
+        preserveScroll: true,
+        preserveState: true,
+    });
+};
+
+onMounted(() => {
+    // Pembaruan data dilakukan lewat tombol header.
+
+    handleVisibilityChange = () => {
+        if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+            triggerRealtimeSync();
+        }
+    };
+    handleFocus = () => {
+        triggerRealtimeSync();
+    };
+    handleAppNotification = () => {
+        triggerRealtimeSync();
+    };
+
+});
+
+onUnmounted(() => {
+    if (autoSyncTimer) clearInterval(autoSyncTimer);
+    if (handleVisibilityChange) document.removeEventListener('visibilitychange', handleVisibilityChange);
+    if (handleFocus) window.removeEventListener('focus', handleFocus);
+    if (handleAppNotification) window.removeEventListener('app-notification-received', handleAppNotification);
+});
 </script>
 
 <template>
@@ -205,9 +258,13 @@ const getFileList = (lampiranStr) => {
         <template #header>
             <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
                 <div>
-                    <div class="flex items-center gap-2 mb-1">
+                    <div class="flex items-center gap-2 mb-1 flex-wrap">
                         <span class="px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-purple-50 dark:bg-purple-950/60 text-purple-700 dark:text-purple-300 ring-1 ring-purple-300/40">
                             Monitoring Seluruh Aktivitas
+                        </span>
+                        <span class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 ring-1 ring-emerald-300/40">
+                            <span class="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></span>
+                            Live Realtime
                         </span>
                         <span class="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 ring-1 ring-slate-300/40">
                             Read-Only
@@ -223,23 +280,16 @@ const getFileList = (lampiranStr) => {
                 </div>
 
                 <div class="flex flex-wrap items-center gap-2 self-start sm:self-auto">
-                    <!-- Tombol Export Excel -->
-                    <button @click="exportExcel" type="button"
-                        class="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-700 active:bg-emerald-800 text-white shadow-xs shadow-emerald-600/20 transition cursor-pointer">
-                        <svg class="w-4 h-4 text-emerald-100" fill="currentColor" viewBox="0 0 24 24">
-                            <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8l-6-6zM6 20V4h7v5h5v11H6zm10.7-5.5l-1.8 2.7 1.9 2.8h-1.5l-1.2-1.8-1.2 1.8h-1.5l1.9-2.8-1.8-2.7h1.5l1.1 1.7 1.1-1.7h1.6z"/>
+                    <!-- Tombol Tarik Data (Membuka Pop-up Pilih Format Excel/PDF & Rentang Tanggal) -->
+                    <button @click="openExportModal()" type="button"
+                        aria-haspopup="dialog"
+                        :aria-expanded="showExportModal"
+                        class="inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-700 active:bg-emerald-800 text-white shadow-xs shadow-emerald-600/20 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 focus-visible:ring-offset-2 dark:focus-visible:ring-offset-slate-900 transition cursor-pointer"
+                        title="Tarik data rekap aktivitas pegawai (pilih format Excel atau PDF serta rentang tanggal)">
+                        <svg class="w-4 h-4 text-emerald-100" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"/>
                         </svg>
-                        <span>Export Excel</span>
-                    </button>
-
-                    <!-- Tombol Export PDF -->
-                    <button @click="exportPdf" type="button"
-                        class="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-bold bg-rose-600 hover:bg-rose-700 active:bg-rose-800 text-white shadow-xs shadow-rose-600/20 transition cursor-pointer">
-                        <svg class="w-4 h-4 text-rose-100" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M7 21h10a2 2 0 002-2V9.414a1 1 0 00-.293-.707l-5.414-5.414A1 1 0 0012.586 3H7a2 2 0 00-2 2v14a2 2 0 002 2z"/>
-                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 13h6m-6 4h4"/>
-                        </svg>
-                        <span>Export PDF</span>
+                        <span>Tarik Data</span>
                     </button>
 
                     <!-- Tombol Segarkan Data -->
@@ -277,10 +327,10 @@ const getFileList = (lampiranStr) => {
                 </button>
 
                 <!-- Aktivitas Disetujui -->
-                <button type="button" @click="applyFilter('Disetujui')"
+                <button type="button" @click="applyFilter('Diterima')"
                     class="text-left bg-white dark:bg-slate-900 p-4 rounded-2xl border transition shadow-xs"
-                    :class="filterStatus === 'Disetujui' ? 'border-emerald-500 ring-2 ring-emerald-500/20' : 'border-emerald-200/70 dark:border-emerald-800/50 hover:border-emerald-400'">
-                    <div class="text-[10px] font-bold text-emerald-600 dark:text-emerald-400 uppercase tracking-wider">Disetujui</div>
+                    :class="filterStatus === 'Diterima' ? 'border-emerald-500 ring-2 ring-emerald-500/20' : 'border-emerald-200/70 dark:border-emerald-800/50 hover:border-emerald-400'">
+                    <div class="text-[10px] font-bold text-emerald-600 dark:text-emerald-400 uppercase tracking-wider">Diterima</div>
                     <div class="text-2xl font-black text-emerald-600 dark:text-emerald-400 mt-1.5">{{ stats?.disetujui || 0 }}</div>
                     <div class="text-[11px] text-emerald-600/80 mt-0.5">Tervalidasi atasan</div>
                 </button>
@@ -305,11 +355,25 @@ const getFileList = (lampiranStr) => {
             <!-- 2. FILTER & PENCARIAN TOOLBAR -->
             <div class="bg-white dark:bg-slate-900 p-5 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-sm space-y-4">
                 <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
-                    <!-- Filter Periode Bulan -->
+                    <!-- Filter Periode Bulan & Tahun -->
                     <div>
-                        <label class="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">Periode Bulan</label>
-                        <input type="month" v-model="filterMonth" @change="applyFilter()"
-                            class="w-full rounded-xl border-slate-300 dark:border-slate-700 dark:bg-slate-800 text-xs font-bold text-slate-800 dark:text-slate-200 focus:ring-purple-500 shadow-sm py-2 px-3 cursor-pointer" />
+                        <label class="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5 select-none">Periode Bulan</label>
+                        <div class="grid grid-cols-2 gap-2">
+                            <select
+                                v-model="selectedMonth"
+                                @change="onPeriodFilterChange"
+                                class="w-full rounded-xl border-slate-300 dark:border-slate-700 dark:bg-slate-800 text-xs font-bold text-slate-800 dark:text-slate-200 focus:ring-purple-500 shadow-sm py-2 px-2.5 cursor-pointer"
+                            >
+                                <option v-for="m in monthsList" :key="m.value" :value="m.value">{{ m.label }}</option>
+                            </select>
+                            <select
+                                v-model="selectedYear"
+                                @change="onPeriodFilterChange"
+                                class="w-full rounded-xl border-slate-300 dark:border-slate-700 dark:bg-slate-800 text-xs font-bold text-slate-800 dark:text-slate-200 focus:ring-purple-500 shadow-sm py-2 px-2.5 cursor-pointer"
+                            >
+                                <option v-for="y in availableYears" :key="y" :value="String(y)">{{ y }}</option>
+                            </select>
+                        </div>
                     </div>
 
                     <!-- Filter Seksi -->
@@ -341,7 +405,7 @@ const getFileList = (lampiranStr) => {
                             class="w-full rounded-xl border-slate-300 dark:border-slate-700 dark:bg-slate-800 text-xs font-medium text-slate-800 dark:text-slate-200 focus:ring-purple-500 shadow-sm py-2 px-3 cursor-pointer">
                             <option value="">Semua Status</option>
                             <option value="Menunggu">Menunggu Review</option>
-                            <option value="Disetujui">Disetujui</option>
+                            <option value="Diterima">Diterima</option>
                             <option value="Ditolak">Ditolak</option>
                         </select>
                     </div>
@@ -509,10 +573,10 @@ const getFileList = (lampiranStr) => {
 
                                 <!-- Status Validasi -->
                                 <td class="py-3.5 px-4 text-center">
-                                    <span v-if="act.status_validasi === 'Disetujui'"
+                                    <span v-if="['Disetujui', 'Diterima'].includes(act.status_validasi)"
                                         class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
                                         <span>✓</span>
-                                        <span>Disetujui</span>
+                                        <span>{{ act.status_validasi }}</span>
                                     </span>
                                     <span v-else-if="act.status_validasi === 'Ditolak'"
                                         class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-rose-50 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800"
@@ -520,7 +584,7 @@ const getFileList = (lampiranStr) => {
                                         <span>✕</span>
                                         <span>Ditolak</span>
                                     </span>
-                                    <span v-else
+                                    <span v-else-if="act.status_validasi === 'Menunggu'"
                                         class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800">
                                         <span class="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse"></span>
                                         <span>Menunggu</span>
@@ -567,15 +631,15 @@ const getFileList = (lampiranStr) => {
                             </div>
 
                             <!-- Status Badge -->
-                            <span v-if="act.status_validasi === 'Disetujui'"
+                            <span v-if="['Disetujui', 'Diterima'].includes(act.status_validasi)"
                                 class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 flex-shrink-0">
-                                <span>✓ Disetujui</span>
+                                <span>✓ {{ act.status_validasi }}</span>
                             </span>
                             <span v-else-if="act.status_validasi === 'Ditolak'"
                                 class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-rose-50 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800 flex-shrink-0">
                                 <span>✕ Ditolak</span>
                             </span>
-                            <span v-else
+                            <span v-else-if="act.status_validasi === 'Menunggu'"
                                 class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800 flex-shrink-0">
                                 <span class="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse"></span>
                                 <span>Menunggu</span>
@@ -728,17 +792,17 @@ const getFileList = (lampiranStr) => {
                     <div class="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/70 border border-slate-100 dark:border-slate-800">
                         <span class="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">Status Validasi</span>
                         <div class="mt-1">
-                            <span v-if="previewActivity.status_validasi === 'Disetujui'"
+                            <span v-if="['Disetujui', 'Diterima'].includes(previewActivity.status_validasi)"
                                 class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold bg-emerald-50 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
-                                ✓ Disetujui
+                                ✓ {{ previewActivity.status_validasi }}
                             </span>
                             <span v-else-if="previewActivity.status_validasi === 'Ditolak'"
                                 class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold bg-rose-50 text-rose-700 dark:bg-rose-950 dark:text-rose-300 border border-rose-200 dark:border-rose-800">
                                 ✕ Ditolak
                             </span>
-                            <span v-else
+                            <span v-else-if="previewActivity.status_validasi === 'Menunggu'"
                                 class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold bg-amber-50 text-amber-700 dark:bg-amber-950 dark:text-amber-300 border border-amber-200 dark:border-amber-800">
-                                ⏳ Menunggu Review
+                                ⏳ {{ previewActivity.status_validasi }}
                             </span>
                         </div>
                     </div>
@@ -864,6 +928,20 @@ const getFileList = (lampiranStr) => {
                 </button>
             </div>
         </div>
+
+        <!-- ============================================================ -->
+        <!-- DIALOG EXPORT REKAP AKTIVITAS (TANGGAL KUSTOM & PRESET) -->
+        <!-- ============================================================ -->
+        <ActivityExportModal
+            :show="showExportModal"
+            :initial-format="exportModalFormat"
+            :default-month="filterMonth"
+            :current-status="filterStatus"
+            :search="search"
+            :seksi="filterSeksi"
+            :user-id="filterUserId"
+            @close="showExportModal = false"
+        />
     </AuthenticatedLayout>
 </template>
 

@@ -293,6 +293,8 @@ class SecurityAuditTest extends TestCase
         $response = $this->actingAs($pjlp)->post('/dinas-luar', [
             'tipe' => 'DL PENUH',
             'keterangan' => 'Testing upload filter',
+            'latitude' => -6.1214,
+            'longitude' => 106.8926,
             'foto' => $maliciousPayload,
         ]);
 

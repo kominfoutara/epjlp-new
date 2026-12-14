@@ -267,6 +267,86 @@ class SuperadminRekapAktivitasTest extends TestCase
         $this->assertStringContainsString('Rekap_Aktivitas_', $response->headers->get('content-disposition') ?? '');
     }
 
+    public function test_kasi_can_export_activities_to_excel_with_custom_date_range(): void
+    {
+        $kasi = User::where('role', 'Kasi')->first();
+        $this->assertNotNull($kasi);
+
+        $pjlp = User::where('role', 'PJLP')->where('seksi', $kasi->seksi)->first();
+        if (!$pjlp) {
+            $pjlp = User::where('role', 'PJLP')->first();
+            $pjlp->update(['seksi' => $kasi->seksi]);
+        }
+
+        // Aktivitas di dalam rentang: 10 Maret 2026
+        Activity::create([
+            'user_id' => $pjlp->id,
+            'tanggal' => '2026-03-10',
+            'jam_mulai' => '08:00',
+            'jam_selesai' => '16:00',
+            'kategori' => 'Tugas Seksi',
+            'uraian' => 'Aktivitas 10 Maret di dalam rentang',
+            'status_validasi' => 'Disetujui',
+        ]);
+
+        // Aktivitas di luar rentang: 20 September 2026
+        Activity::create([
+            'user_id' => $pjlp->id,
+            'tanggal' => '2026-09-20',
+            'jam_mulai' => '08:00',
+            'jam_selesai' => '16:00',
+            'kategori' => 'Tugas Seksi',
+            'uraian' => 'Aktivitas 20 September di luar rentang',
+            'status_validasi' => 'Disetujui',
+        ]);
+
+        $response = $this->actingAs($kasi)->get('/aktivitas/export/excel?start_date=2026-03-01&end_date=2026-08-15');
+
+        $response->assertStatus(200);
+        $this->assertStringContainsString('Rekap_Aktivitas_2026-03-01_2026-08-15.xlsx', $response->headers->get('content-disposition') ?? '');
+    }
+
+    public function test_kasi_can_export_activities_to_pdf_with_custom_date_range(): void
+    {
+        $kasi = User::where('role', 'Kasi')->first();
+        $this->assertNotNull($kasi);
+
+        $pjlp = User::where('role', 'PJLP')->where('seksi', $kasi->seksi)->first();
+        if (!$pjlp) {
+            $pjlp = User::where('role', 'PJLP')->first();
+            $pjlp->update(['seksi' => $kasi->seksi]);
+        }
+
+        Activity::create([
+            'user_id' => $pjlp->id,
+            'tanggal' => '2026-04-15',
+            'jam_mulai' => '08:00',
+            'jam_selesai' => '16:00',
+            'kategori' => 'Tugas Seksi',
+            'uraian' => 'Aktivitas 15 April di dalam rentang',
+            'status_validasi' => 'Disetujui',
+        ]);
+
+        $response = $this->actingAs($kasi)->get('/aktivitas/export/pdf?start_date=2026-03-01&end_date=2026-08-15');
+
+        $response->assertStatus(200);
+        $this->assertEquals('application/pdf', $response->headers->get('content-type'));
+        $this->assertStringContainsString('Rekap_Aktivitas_2026-03-01_2026-08-15.pdf', $response->headers->get('content-disposition') ?? '');
+    }
+
+    public function test_export_handles_swapped_date_range_gracefully(): void
+    {
+        $kasi = User::where('role', 'Kasi')->first();
+        $this->assertNotNull($kasi);
+
+        // Param terbalik: start_date=2026-08-15 & end_date=2026-03-01
+        $response = $this->actingAs($kasi)->get('/aktivitas/export/excel?start_date=2026-08-15&end_date=2026-03-01');
+
+        $response->assertStatus(200);
+        // Otomatis ter-swap menjadi 2026-03-01_2026-08-15
+        $this->assertStringContainsString('Rekap_Aktivitas_2026-03-01_2026-08-15.xlsx', $response->headers->get('content-disposition') ?? '');
+    }
+
     public function test_pjlp_cannot_export_superadmin_activities(): void
     {
         $pjlp = User::where('role', 'PJLP')->first();

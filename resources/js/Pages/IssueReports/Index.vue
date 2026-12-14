@@ -1,5 +1,5 @@
 <script setup>
-import { ref, computed, watch, onMounted, onUnmounted } from 'vue';
+import { ref, computed, watch } from 'vue';
 import AuthenticatedLayout from '@/Layouts/AuthenticatedLayout.vue';
 import { Head, useForm, router } from '@inertiajs/vue3';
 import {
@@ -37,30 +37,38 @@ const props = defineProps({
 });
 
 // Filter state
-const filterSearch = ref(props.filters?.search || '');
 const filterStatus = ref(props.filters?.status || 'all');
-const filterKategori = ref(props.filters?.kategori || 'all');
-const filterPrioritas = ref(props.filters?.prioritas || 'all');
+
+const selectStatusFilter = (status) => {
+    if (status === 'all') {
+        filterStatus.value = 'all';
+    } else if (filterStatus.value === status) {
+        // Klik ulang kartu aktif akan membatalkan filter (kembali tampilkan semua)
+        filterStatus.value = 'all';
+    } else {
+        filterStatus.value = status;
+    }
+    applyFilter();
+};
 
 const applyFilter = () => {
     router.get(route('issue-reports.index'), {
-        search: filterSearch.value || undefined,
-        status: filterStatus.value !== 'all' ? filterStatus.value : undefined,
-        kategori: filterKategori.value !== 'all' ? filterKategori.value : undefined,
-        prioritas: filterPrioritas.value !== 'all' ? filterPrioritas.value : undefined,
+        status: (filterStatus.value && filterStatus.value !== 'all') ? filterStatus.value : undefined,
     }, {
         preserveState: true,
+        preserveScroll: true,
         replace: true,
     });
 };
 
 const resetFilter = () => {
-    filterSearch.value = '';
     filterStatus.value = 'all';
-    filterKategori.value = 'all';
-    filterPrioritas.value = 'all';
     applyFilter();
 };
+
+watch(() => props.filters, (newFilters) => {
+    filterStatus.value = newFilters?.status || 'all';
+}, { deep: true });
 
 // Modal states
 const showCreateModal = ref(false);
@@ -147,33 +155,25 @@ const openPhotoPreview = (url) => {
 };
 
 // ============================================================
-// REALTIME SYNC & LIVE STATUS MONITORING
+// Pembaruan status tiket melalui tombol Segarkan.
 // ============================================================
-let syncInterval = null;
 const isSyncing = ref(false);
-const lastSyncTime = ref(new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit', second: '2-digit' }));
+const refreshError = ref('');
 
-const syncDataRealtime = (silent = true) => {
-    // Skip sync if tab is in background or active form is being submitted
-    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
-    if (createForm.processing || updateForm.processing) return;
-
-    if (!silent) isSyncing.value = true;
+const refreshReports = () => {
+    if (isSyncing.value || createForm.processing || updateForm.processing) return;
+    isSyncing.value = true;
+    refreshError.value = '';
 
     router.reload({
         only: ['reports', 'stats'],
         preserveScroll: true,
         preserveState: true,
+        onError: () => { refreshError.value = 'Gagal memperbarui laporan kendala. Coba lagi.'; },
         onFinish: () => {
             isSyncing.value = false;
-            lastSyncTime.value = new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
         }
     });
-};
-
-// Immediate sync upon receiving notification from AuthenticatedLayout
-const handleRealtimeNotification = () => {
-    syncDataRealtime(true);
 };
 
 // Keep detail modal updated reactively if IT updates status / notes while modal is open
@@ -191,19 +191,6 @@ watch(() => props.reports, (newReports) => {
     }
 }, { deep: true });
 
-onMounted(() => {
-    // Poll every 4 seconds for real-time ticket status updates
-    syncInterval = setInterval(() => {
-        syncDataRealtime(true);
-    }, 4000);
-
-    window.addEventListener('app-notification-received', handleRealtimeNotification);
-});
-
-onUnmounted(() => {
-    if (syncInterval) clearInterval(syncInterval);
-    window.removeEventListener('app-notification-received', handleRealtimeNotification);
-});
 
 // Format date helper
 const formatDate = (dateStr) => {
@@ -297,21 +284,7 @@ const getPriorityBadge = (priority) => {
                 </div>
 
                 <div class="flex items-center gap-2.5">
-                    <div class="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200/80 text-[11px] font-medium shadow-2xs">
-                        <span class="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
-                        <span>Realtime Aktif</span>
-                    </div>
-
-                    <button
-                        type="button"
-                        @click="syncDataRealtime(false)"
-                        :disabled="isSyncing"
-                        class="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-xl border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 active:scale-95 transition shadow-2xs disabled:opacity-60"
-                        title="Segarkan data tiket sekarang"
-                    >
-                        <RefreshCw class="w-3.5 h-3.5" :class="{ 'animate-spin text-blue-600': isSyncing }" />
-                        <span class="hidden md:inline">Segarkan</span>
-                    </button>
+                    <span v-if="refreshError" class="text-xs text-rose-700" role="alert">{{ refreshError }}</span>
 
                     <button
                         type="button"
@@ -327,125 +300,168 @@ const getPriorityBadge = (priority) => {
 
         <div class="max-w-7xl mx-auto space-y-6">
             <!-- ============================================================ -->
-            <!-- KPI STATS CARDS                                              -->
+            <!-- KPI STATS CARDS (INTERAKTIF: KLIK UNTUK MEMFILTER STATUS)    -->
             <!-- ============================================================ -->
             <div class="grid grid-cols-2 sm:grid-cols-4 gap-3.5">
-                <div class="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 shadow-xs">
+                <!-- 1. Total Laporan (Semua) -->
+                <button
+                    type="button"
+                    @click="selectStatusFilter('all')"
+                    class="p-4 rounded-xl text-left transition-all duration-200 border shadow-xs active:scale-[0.98] focus:outline-none focus:ring-2 focus:ring-blue-500/50 group cursor-pointer"
+                    :class="(filterStatus === 'all' || !filterStatus)
+                        ? 'bg-blue-50/80 dark:bg-blue-950/40 border-blue-400 dark:border-blue-600 ring-2 ring-blue-500/30'
+                        : 'bg-white dark:bg-slate-900 border-slate-200/80 dark:border-slate-800 hover:border-blue-200 dark:hover:border-blue-800 hover:bg-blue-50/20'"
+                    title="Klik untuk melihat semua tiket aduan"
+                >
                     <div class="flex items-center justify-between">
                         <span class="text-[10px] font-bold text-slate-500 uppercase tracking-wider">Total Laporan</span>
-                        <LifeBuoy class="w-4 h-4 text-slate-400" />
+                        <LifeBuoy class="w-4 h-4 text-slate-400 group-hover:text-blue-500 transition-colors" />
                     </div>
                     <div class="text-2xl font-black text-slate-800 dark:text-slate-100 mt-1">
                         {{ stats?.total || 0 }}
                     </div>
-                    <div class="text-[10px] text-slate-400 mt-0.5">Semua Tiket</div>
-                </div>
+                    <div class="flex items-center justify-between mt-0.5">
+                        <span class="text-[10px] text-slate-400">Semua Tiket</span>
+                        <span
+                            v-if="filterStatus === 'all' || !filterStatus"
+                            class="text-[9px] font-bold text-blue-600 dark:text-blue-400 bg-blue-100 dark:bg-blue-900/60 px-1.5 py-0.2 rounded-full"
+                        >
+                            Aktif
+                        </span>
+                    </div>
+                </button>
 
-                <div class="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 shadow-xs">
+                <!-- 2. Menunggu IT -->
+                <button
+                    type="button"
+                    @click="selectStatusFilter('Menunggu')"
+                    class="p-4 rounded-xl text-left transition-all duration-200 border shadow-xs active:scale-[0.98] focus:outline-none focus:ring-2 focus:ring-amber-500/50 group cursor-pointer"
+                    :class="filterStatus === 'Menunggu'
+                        ? 'bg-amber-50/90 dark:bg-amber-950/40 border-amber-400 dark:border-amber-600 ring-2 ring-amber-500/40'
+                        : 'bg-white dark:bg-slate-900 border-slate-200/80 dark:border-slate-800 hover:border-amber-300 dark:hover:border-amber-700 hover:bg-amber-50/20'"
+                    title="Klik untuk memfilter tiket yang Menunggu IT"
+                >
                     <div class="flex items-center justify-between">
                         <span class="text-[10px] font-bold text-amber-600 dark:text-amber-400 uppercase tracking-wider">Menunggu IT</span>
-                        <Clock class="w-4 h-4 text-amber-500" />
+                        <Clock class="w-4 h-4 text-amber-500 group-hover:scale-110 transition-transform" />
                     </div>
                     <div class="text-2xl font-black text-amber-600 dark:text-amber-400 mt-1">
                         {{ stats?.menunggu || 0 }}
                     </div>
-                    <div class="text-[10px] text-slate-400 mt-0.5">Belum Ditangani</div>
-                </div>
+                    <div class="flex items-center justify-between mt-0.5">
+                        <span class="text-[10px] text-slate-400">Belum Ditangani</span>
+                        <span
+                            v-if="filterStatus === 'Menunggu'"
+                            class="text-[9px] font-bold text-amber-700 dark:text-amber-300 bg-amber-200/70 dark:bg-amber-900/60 px-1.5 py-0.2 rounded-full"
+                        >
+                            Aktif
+                        </span>
+                        <span v-else class="text-[9px] text-amber-500/70 group-hover:inline-block hidden">
+                            Filter &rarr;
+                        </span>
+                    </div>
+                </button>
 
-                <div class="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 shadow-xs">
+                <!-- 3. Sedang Diproses -->
+                <button
+                    type="button"
+                    @click="selectStatusFilter('Diproses')"
+                    class="p-4 rounded-xl text-left transition-all duration-200 border shadow-xs active:scale-[0.98] focus:outline-none focus:ring-2 focus:ring-sky-500/50 group cursor-pointer"
+                    :class="filterStatus === 'Diproses'
+                        ? 'bg-sky-50/90 dark:bg-sky-950/40 border-sky-400 dark:border-sky-600 ring-2 ring-sky-500/40'
+                        : 'bg-white dark:bg-slate-900 border-slate-200/80 dark:border-slate-800 hover:border-sky-300 dark:hover:border-sky-700 hover:bg-sky-50/20'"
+                    title="Klik untuk memfilter tiket yang Sedang Diproses"
+                >
                     <div class="flex items-center justify-between">
                         <span class="text-[10px] font-bold text-sky-600 dark:text-sky-400 uppercase tracking-wider">Sedang Diproses</span>
-                        <RefreshCw class="w-4 h-4 text-sky-500 animate-spin" style="animation-duration: 8s" />
+                        <RefreshCw class="w-4 h-4 text-sky-500" :class="{ 'animate-spin': filterStatus === 'Diproses' }" />
                     </div>
                     <div class="text-2xl font-black text-sky-600 dark:text-sky-400 mt-1">
                         {{ stats?.diproses || 0 }}
                     </div>
-                    <div class="text-[10px] text-slate-400 mt-0.5">Penanganan Aktif</div>
-                </div>
+                    <div class="flex items-center justify-between mt-0.5">
+                        <span class="text-[10px] text-slate-400">Penanganan Aktif</span>
+                        <span
+                            v-if="filterStatus === 'Diproses'"
+                            class="text-[9px] font-bold text-sky-700 dark:text-sky-300 bg-sky-200/70 dark:bg-sky-900/60 px-1.5 py-0.2 rounded-full"
+                        >
+                            Aktif
+                        </span>
+                        <span v-else class="text-[9px] text-sky-500/70 group-hover:inline-block hidden">
+                            Filter &rarr;
+                        </span>
+                    </div>
+                </button>
 
-                <div class="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 shadow-xs">
+                <!-- 4. Telah Selesai -->
+                <button
+                    type="button"
+                    @click="selectStatusFilter('Selesai')"
+                    class="p-4 rounded-xl text-left transition-all duration-200 border shadow-xs active:scale-[0.98] focus:outline-none focus:ring-2 focus:ring-emerald-500/50 group cursor-pointer"
+                    :class="filterStatus === 'Selesai'
+                        ? 'bg-emerald-50/90 dark:bg-emerald-950/40 border-emerald-400 dark:border-emerald-600 ring-2 ring-emerald-500/40'
+                        : 'bg-white dark:bg-slate-900 border-slate-200/80 dark:border-slate-800 hover:border-emerald-300 dark:hover:border-emerald-700 hover:bg-emerald-50/20'"
+                    title="Klik untuk memfilter tiket yang Telah Selesai"
+                >
                     <div class="flex items-center justify-between">
                         <span class="text-[10px] font-bold text-emerald-600 dark:text-emerald-400 uppercase tracking-wider">Telah Selesai</span>
-                        <CheckCircle2 class="w-4 h-4 text-emerald-500" />
+                        <CheckCircle2 class="w-4 h-4 text-emerald-500 group-hover:scale-110 transition-transform" />
                     </div>
                     <div class="text-2xl font-black text-emerald-600 dark:text-emerald-400 mt-1">
                         {{ stats?.selesai || 0 }}
                     </div>
-                    <div class="text-[10px] text-slate-400 mt-0.5">Tuntas / Selesai</div>
-                </div>
+                    <div class="flex items-center justify-between mt-0.5">
+                        <span class="text-[10px] text-slate-400">Tuntas / Selesai</span>
+                        <span
+                            v-if="filterStatus === 'Selesai'"
+                            class="text-[9px] font-bold text-emerald-700 dark:text-emerald-300 bg-emerald-200/70 dark:bg-emerald-900/60 px-1.5 py-0.2 rounded-full"
+                        >
+                            Aktif
+                        </span>
+                        <span v-else class="text-[9px] text-emerald-500/70 group-hover:inline-block hidden">
+                            Filter &rarr;
+                        </span>
+                    </div>
+                </button>
             </div>
 
-            <!-- ============================================================ -->
-            <!-- FILTER TOOLBAR                                               -->
-            <!-- ============================================================ -->
-            <div class="bg-white dark:bg-slate-900 p-4 rounded-xl border border-slate-200/80 dark:border-slate-800 shadow-xs space-y-3">
-                <div class="grid grid-cols-1 sm:grid-cols-4 gap-3">
-                    <!-- Search Input -->
-                    <div class="relative sm:col-span-1">
-                        <Search class="w-4 h-4 absolute left-3 top-2.5 text-slate-400" />
-                        <input
-                            type="text"
-                            v-model="filterSearch"
-                            @keyup.enter="applyFilter"
-                            placeholder="Cari no. tiket, judul, pelapor..."
-                            class="w-full pl-9 pr-3 py-1.5 text-xs rounded-lg border-slate-300 dark:border-slate-700 dark:bg-slate-800 focus:ring-blue-500 focus:border-blue-500 shadow-xs"
-                        />
-                    </div>
-
-                    <!-- Filter Status -->
-                    <div>
-                        <select
-                            v-model="filterStatus"
-                            @change="applyFilter"
-                            class="w-full py-1.5 px-3 text-xs rounded-lg border-slate-300 dark:border-slate-700 dark:bg-slate-800 focus:ring-blue-500 focus:border-blue-500 shadow-xs"
-                        >
-                            <option value="all">Semua Status</option>
-                            <option value="Menunggu">Menunggu</option>
-                            <option value="Diproses">Sedang Diproses</option>
-                            <option value="Selesai">Selesai</option>
-                            <option value="Ditolak">Ditolak</option>
-                        </select>
-                    </div>
-
-                    <!-- Filter Kategori -->
-                    <div>
-                        <select
-                            v-model="filterKategori"
-                            @change="applyFilter"
-                            class="w-full py-1.5 px-3 text-xs rounded-lg border-slate-300 dark:border-slate-700 dark:bg-slate-800 focus:ring-blue-500 focus:border-blue-500 shadow-xs"
-                        >
-                            <option value="all">Semua Kategori</option>
-                            <option v-for="cat in categories" :key="cat" :value="cat">{{ cat }}</option>
-                        </select>
-                    </div>
-
-                    <!-- Filter Prioritas & Buttons -->
-                    <div class="flex items-center gap-2">
-                        <select
-                            v-model="filterPrioritas"
-                            @change="applyFilter"
-                            class="w-full py-1.5 px-3 text-xs rounded-lg border-slate-300 dark:border-slate-700 dark:bg-slate-800 focus:ring-blue-500 focus:border-blue-500 shadow-xs"
-                        >
-                            <option value="all">Semua Prioritas</option>
-                            <option v-for="p in priorities" :key="p" :value="p">{{ p }}</option>
-                        </select>
-                        <button
-                            type="button"
-                            @click="applyFilter"
-                            class="px-3 py-1.5 text-xs font-semibold rounded-lg bg-slate-900 text-white hover:bg-slate-800 transition shadow-xs"
-                        >
-                            Filter
-                        </button>
-                        <button
-                            type="button"
-                            @click="resetFilter"
-                            title="Reset Filter"
-                            class="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-slate-800 hover:bg-slate-100 transition"
-                        >
-                            <X class="w-4 h-4" />
-                        </button>
-                    </div>
+            <!-- Active filter indicator badge bar (muncul jika sedang memfilter status) -->
+            <div
+                v-if="filterStatus && filterStatus !== 'all'"
+                class="flex flex-wrap items-center justify-between gap-3 p-3 px-4 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-xs transition"
+            >
+                <div class="flex items-center gap-2">
+                    <span class="text-slate-500 dark:text-slate-400 font-medium">Filter Aktif:</span>
+                    <span
+                        class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-bold"
+                        :class="{
+                            'bg-amber-100 text-amber-800 border border-amber-300 dark:bg-amber-950 dark:text-amber-200': filterStatus === 'Menunggu',
+                            'bg-sky-100 text-sky-800 border border-sky-300 dark:bg-sky-950 dark:text-sky-200': filterStatus === 'Diproses',
+                            'bg-emerald-100 text-emerald-800 border border-emerald-300 dark:bg-emerald-950 dark:text-emerald-200': filterStatus === 'Selesai',
+                        }"
+                    >
+                        <span
+                            class="w-1.5 h-1.5 rounded-full"
+                            :class="{
+                                'bg-amber-500 animate-pulse': filterStatus === 'Menunggu',
+                                'bg-sky-500': filterStatus === 'Diproses',
+                                'bg-emerald-500': filterStatus === 'Selesai',
+                            }"
+                        ></span>
+                        <span>Status: {{ filterStatus === 'Menunggu' ? 'Menunggu IT' : (filterStatus === 'Diproses' ? 'Sedang Diproses' : 'Telah Selesai') }}</span>
+                    </span>
+                    <span class="text-slate-400 text-[11px]">
+                        ({{ reports.total || reports.data?.length || 0 }} laporan)
+                    </span>
                 </div>
+                <button
+                    type="button"
+                    @click="selectStatusFilter('all')"
+                    class="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-white dark:bg-slate-700 hover:bg-slate-100 dark:hover:bg-slate-600 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-600 text-xs font-semibold shadow-2xs transition cursor-pointer"
+                >
+                    <X class="w-3.5 h-3.5 text-slate-400" />
+                    <span>Reset Filter (Lihat Semua)</span>
+                </button>
             </div>
 
             <!-- ============================================================ -->

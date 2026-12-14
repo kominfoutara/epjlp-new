@@ -205,9 +205,6 @@ const deleteSeksi = (seksi) => {
                                         </svg>
                                         {{ seksi.users_count || 0 }} Orang
                                     </span>
-                                    <p class="mt-1 text-[10px] text-slate-500 dark:text-slate-400">
-                                        {{ seksi.pjlp_count || 0 }} PJLP · {{ (seksi.users_count || 0) - (seksi.pjlp_count || 0) }} lainnya
-                                    </p>
                                 </td>
                                 <td class="py-3.5 px-4 text-center">
                                     <span v-if="seksi.is_active"

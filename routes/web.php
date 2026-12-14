@@ -2,9 +2,7 @@
 
 use App\Http\Controllers\ActivityCategoryController;
 use App\Http\Controllers\ActivityController;
-use App\Http\Controllers\ActivityDownloadController;
 use App\Http\Controllers\ActivityLogController;
-use App\Http\Controllers\ActivityReminderController;
 use App\Http\Controllers\AttendanceController;
 use App\Http\Controllers\DashboardController;
 use App\Http\Controllers\DinasLuarController;
@@ -13,6 +11,7 @@ use App\Http\Controllers\NotificationController;
 use App\Http\Controllers\PjlpManagementController;
 use App\Http\Controllers\ProfileController;
 use App\Http\Controllers\RegistrationController;
+use App\Http\Controllers\ReminderController;
 use App\Http\Controllers\SeksiController;
 use App\Http\Controllers\TemporaryUserController;
 use App\Http\Controllers\UserController;
@@ -34,11 +33,17 @@ Route::middleware(['auth'])->group(function () {
     // Profil Pengguna
     Route::get('/profile', [ProfileController::class, 'edit'])->name('profile.edit');
     Route::patch('/profile', [ProfileController::class, 'update'])->name('profile.update');
+    Route::post('/profile/photo', [ProfileController::class, 'updatePhoto'])->name('profile.photo.update');
     Route::delete('/profile', [ProfileController::class, 'destroy'])->name('profile.destroy');
+
+    // Alias URL Profil Lama
+    Route::get('/profil', fn () => redirect()->route('profile.edit'));
+    Route::post('/profil/proses_edit_profil', [ProfileController::class, 'updatePhoto']);
 
     // Modul Absensi
     Route::get('/absensi', [AttendanceController::class, 'index'])->name('attendance.index');
     Route::get('/absensi/rekap', [AttendanceController::class, 'recap'])->name('attendance.recap');
+    Route::post('/absensi/rekap/hari-libur/tarik', [AttendanceController::class, 'pullNationalHolidays'])->middleware('throttle:3,1')->name('attendance.recap.holidays.pull');
     Route::get('/absensi/realtime-feed', [AttendanceController::class, 'realtimeFeed'])->name('attendance.realtime-feed');
     Route::post('/absensi/presensi-mandiri', [AttendanceController::class, 'presensiMandiri'])->name('attendance.presensi-mandiri');
     Route::post('/absensi/sync', [AttendanceController::class, 'sync'])->middleware('throttle:10,1')->name('attendance.sync');
@@ -50,9 +55,10 @@ Route::middleware(['auth'])->group(function () {
     Route::get('/absensi/rekap/export/pdf', [AttendanceController::class, 'exportRecapPdf'])->name('attendance.rekap.export.pdf');
 
     // Modul Aktivitas Harian
-    Route::get('/tarik-aktivitas', [ActivityDownloadController::class, 'index'])->name('activity-download.index');
-    Route::get('/tarik-aktivitas/excel', [ActivityDownloadController::class, 'excel'])->name('activity-download.excel');
-    Route::get('/reminder', [ActivityReminderController::class, 'index'])->name('reminder.index');
+    Route::get('/aktivitas/template-excel', [ActivityController::class, 'downloadTemplateExcel'])->name('activity.template-excel');
+    Route::post('/aktivitas/import-excel', [ActivityController::class, 'importExcel'])->name('activity.import-excel');
+    Route::get('/aktivitas/laporan/preview-pdf/{user?}', [ActivityController::class, 'exportLaporanPdf'])->name('activity.laporan.pdf');
+    Route::get('/aktivitas/laporan/export-excel/{user?}', [ActivityController::class, 'exportLaporanExcel'])->name('activity.laporan.excel');
     Route::get('/aktivitas/export/excel', [ActivityController::class, 'exportExcel'])->name('activity.export.excel');
     Route::get('/aktivitas/export/pdf', [ActivityController::class, 'exportPdf'])->name('activity.export.pdf');
     Route::get('/aktivitas/lampiran/view/{filename}', [ActivityController::class, 'viewAttachment'])->name('activity.lampiran.view');
@@ -68,9 +74,14 @@ Route::middleware(['auth'])->group(function () {
 
     // Modul Dinas Luar
     Route::get('/dinas-luar', [DinasLuarController::class, 'index'])->name('dinas-luar.index');
+    Route::get('/dinas-luar/export/excel', [DinasLuarController::class, 'exportExcel'])->name('dinas-luar.export.excel');
+    Route::get('/dinas-luar/export/pdf', [DinasLuarController::class, 'exportPdf'])->name('dinas-luar.export.pdf');
     Route::post('/dinas-luar', [DinasLuarController::class, 'store'])->name('dinas-luar.store');
     Route::patch('/dinas-luar/{dinasLuar}/verify', [DinasLuarController::class, 'verify'])->name('dinas-luar.verify');
     Route::post('/dinas-luar/verify-bulk', [DinasLuarController::class, 'verifyBulk'])->name('dinas-luar.verify-bulk');
+
+    // Modul Reminder & Kalender Aktivitas
+    Route::get('/reminder', [ReminderController::class, 'index'])->name('reminder.index');
 
     // Manajemen PJLP & Kategori (Admin & Kasi)
     Route::resource('pjlp', PjlpManagementController::class)->except(['create', 'edit', 'show']);

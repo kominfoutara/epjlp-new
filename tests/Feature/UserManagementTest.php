@@ -256,4 +256,40 @@ class UserManagementTest extends TestCase
         $this->assertArrayHasKey('activityStats', $props['superadminData']);
         $this->assertArrayHasKey('systemInfo', $props['superadminData']);
     }
+
+    public function test_users_index_provides_accurate_seksi_totals_and_persists_across_seksi_filter(): void
+    {
+        $superadmin = User::where('username', 'admin1')->first();
+
+        $response = $this->actingAs($superadmin)->get('/users');
+        $response->assertStatus(200);
+
+        $props = $response->original->getData()['page']['props'];
+        $this->assertArrayHasKey('seksiSummary', $props);
+        $this->assertArrayHasKey('totalMatchingUsers', $props);
+
+        $expectedTotal = User::count();
+        $this->assertEquals($expectedTotal, $props['totalMatchingUsers']);
+
+        $summaryCollection = collect($props['seksiSummary']);
+        $this->assertEquals($expectedTotal, $summaryCollection->sum('total'));
+
+        $astikRow = $summaryCollection->firstWhere('nama', 'Astik');
+        $this->assertNotNull($astikRow);
+        $expectedAstikCount = User::whereIn('seksi', ['Astik', 'Seksi Astik', 'Seksi ASTIK', 'ASTIK'])->count();
+        $this->assertEquals($expectedAstikCount, $astikRow['total']);
+
+        // Saat memfilter berdasarkan seksi Astik, daftar pengguna tersaring namun rekap total semua seksi tetap lengkap
+        $filteredResponse = $this->actingAs($superadmin)->get('/users?seksi=Astik');
+        $filteredResponse->assertStatus(200);
+        $filteredProps = $filteredResponse->original->getData()['page']['props'];
+
+        $this->assertEquals($expectedAstikCount, $filteredProps['users']['total']);
+        $this->assertEquals($expectedTotal, $filteredProps['totalMatchingUsers']);
+
+        $kipAfterFilter = collect($filteredProps['seksiSummary'])->firstWhere('nama', 'KIP');
+        $expectedKipCount = User::whereIn('seksi', ['KIP', 'Seksi KIP'])->count();
+        $this->assertNotNull($kipAfterFilter);
+        $this->assertEquals($expectedKipCount, $kipAfterFilter['total']);
+    }
 }

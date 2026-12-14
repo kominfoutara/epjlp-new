@@ -1,5 +1,6 @@
 *.log
 *.sql
+*.sql.bak
 *.sqlite
 .DS_Store
 .env
@@ -18,9 +19,15 @@
 /public/build
 /public/hot
 /public/storage
+/public/upload/dinas_luar/*
+/public/upload/foto/*
+!/public/upload/foto/default.png
 /storage/*.key
 /storage/pail
 /vendor
+/database/backups/
+/database/import-sql-dump*.log
+/database/import-sql-dump*.err.log
 Homestead.json
 Homestead.yaml
 Thumbs.db
