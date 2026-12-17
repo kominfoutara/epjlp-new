@@ -438,8 +438,8 @@ onUnmounted(() => {
                             </span>
                         </Link>
 
-                        <!-- Aktivitas Harian (PJLP & Kasi) -->
-                        <Link v-if="isPjlp || isKasi" :href="isKasi ? route('activity.my') : route('activity.index')"
+                        <!-- Aktivitas Harian (PJLP) -->
+                        <Link v-if="isPjlp" :href="route('activity.index')"
                             class="flex items-center justify-between px-3 py-2 rounded-lg text-xs font-medium transition group"
                             :class="isMyActivityActive
                                 ? 'bg-slate-100 text-slate-900 font-semibold border border-slate-200/90 shadow-xs'
@@ -892,7 +892,7 @@ onUnmounted(() => {
             </Link>
 
             <!-- 2. Aktivitas -->
-            <Link :href="isKasi ? route('activity.my') : route('activity.index')"
+            <Link :href="route('activity.index')"
                 class="flex flex-col items-center justify-center py-1 px-2.5 rounded-xl text-[10px] font-semibold transition active:scale-95"
                 :class="(route().current('activity.*') || isMyActivityActive || isActivityValidationActive) ? 'text-slate-950 font-bold' : 'text-slate-500 hover:text-slate-800'">
                 <div class="relative">
@@ -1041,8 +1041,8 @@ onUnmounted(() => {
                                 </span>
                             </Link>
 
-                            <!-- Aktivitas Harian (PJLP & Kasi) -->
-                            <Link v-if="isPjlp || isKasi" :href="isKasi ? route('activity.my') : route('activity.index')" @click="showingMobileSidebar = false"
+                            <!-- Aktivitas Harian (PJLP) -->
+                            <Link v-if="isPjlp" :href="route('activity.index')" @click="showingMobileSidebar = false"
                                 class="flex items-center gap-3 px-3 py-2 rounded-xl text-xs font-medium transition"
                                 :class="isMyActivityActive ? 'bg-slate-100 text-slate-900 font-bold border border-slate-200/90 shadow-2xs' : 'text-slate-700 hover:bg-slate-100'">
                                 <svg class="w-4 h-4 text-slate-500" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" /></svg>

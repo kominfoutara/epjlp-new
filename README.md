@@ -293,3 +293,7 @@ If you discover a security vulnerability within Laravel, please send an e-mail t
 ## License
 
 The Laravel framework is open-sourced software licensed under the [MIT license](https://opensource.org/licenses/MIT).
+
+## Menu aktivitas
+
+**PJLP** mengisi aktivitas lewat **Aktivitas Harian**. **Kasi** meninjau aktivitas PJLP lewat **Validasi Aktivitas**; menu Aktivitas Harian tidak ditampilkan untuk Kasi. Perubahan ini hanya pada menu, tanpa mengubah akses atau data. Belum diuji otomatis.
