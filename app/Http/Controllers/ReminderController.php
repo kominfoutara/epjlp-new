@@ -110,7 +110,7 @@ class ReminderController extends Controller
             $dataAktivitasBelumValidasi = $this->hitung_aktivitas($belum, $month, $year);
 
         } elseif (in_array($user->role, ['Superadmin', 'Kasudin'])) {
-            $querySeksi = function (string $seksi, array $status) use ($month, $year) {
+            $querySeksi = function (string $seksi, array $status) use ($periodStart, $periodEnd) {
                 return Activity::query()
                     ->join('users', 'users.id', '=', 'aktivitas.user_id')
                     ->where('users.seksi_id', Seksi::all()->first(fn (Seksi $item) => User::isSameSeksi($item->nama, $seksi))?->id ?? -1)
