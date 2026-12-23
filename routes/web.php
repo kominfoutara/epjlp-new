@@ -130,6 +130,6 @@ Route::middleware(['auth'])->group(function () {
 Route::get('/pendaftaran/sukses', [RegistrationController::class, 'sukses'])->name('pendaftaran.sukses');
 
 // Halaman Cek Status Pendaftaran Publik (Dapat diakses kapan saja oleh calon pegawai)
-Route::get('/pendaftaran/status', [RegistrationController::class, 'status'])->name('pendaftaran.status');
+Route::get('/pendaftaran/status', [RegistrationController::class, 'status'])->middleware('throttle:15,1')->name('pendaftaran.status');
 
 require __DIR__.'/auth.php';

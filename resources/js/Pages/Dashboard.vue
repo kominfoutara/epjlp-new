@@ -1491,7 +1491,7 @@ const filteredSuperadminUsers = computed(() => {
                         <select v-model="selectedSeksi" @change="applyFilters" class="bg-transparent border-0 p-0 text-xs font-bold text-slate-800 dark:text-slate-200 focus:ring-0 cursor-pointer">
                             <option value="all">Semua Seksi</option>
                             <option v-for="s in seksiList" :key="s.id" :value="s.nama">
-                                {{ s }}
+                                {{ s.nama }}
                             </option>
                         </select>
                     </div>

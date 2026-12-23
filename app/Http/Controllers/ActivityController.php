@@ -850,7 +850,7 @@ class ActivityController extends Controller
         ];
 
         // Lampiran opsional: maksimal 5 foto dan 1 dokumen PDF, 10 MB per berkas.
-        $allowedMimes = 'jpeg,png,jpg,webp,gif,bmp,svg,avif,heic,heif,tiff,jfif,ico,pdf';
+        $allowedMimes = 'jpeg,png,jpg,webp,gif,bmp,avif,heic,heif,tiff,jfif,ico,pdf';
         if ($request->hasFile('lampiran') && !is_array($request->file('lampiran'))) {
             $rules['lampiran'] = 'nullable|file|mimes:' . $allowedMimes . '|max:10240';
         } else {
@@ -877,7 +877,7 @@ class ActivityController extends Controller
         // Validasi batasan jumlah foto dan dokumen yang dikirim.
         $imageCount = 0;
         $pdfCount = 0;
-        $imageExtensions = ['jpg', 'jpeg', 'png', 'webp', 'gif', 'bmp', 'svg', 'avif', 'heic', 'heif', 'tiff', 'jfif', 'ico'];
+        $imageExtensions = ['jpg', 'jpeg', 'png', 'webp', 'gif', 'bmp', 'avif', 'heic', 'heif', 'tiff', 'jfif', 'ico'];
 
         foreach ($files as $file) {
             if ($file->getSize() > 10 * 1024 * 1024) {
@@ -993,7 +993,7 @@ class ActivityController extends Controller
         ];
 
         // Lampiran tetap opsional saat seluruh berkas lama dihapus.
-        $allowedMimes = 'jpeg,png,jpg,webp,gif,bmp,svg,avif,heic,heif,tiff,jfif,ico,pdf';
+        $allowedMimes = 'jpeg,png,jpg,webp,gif,bmp,avif,heic,heif,tiff,jfif,ico,pdf';
         if ($existingCount === 0) {
             if ($request->hasFile('lampiran') && !is_array($request->file('lampiran'))) {
                 $rules['lampiran'] = 'nullable|file|mimes:' . $allowedMimes . '|max:10240';
@@ -1031,7 +1031,7 @@ class ActivityController extends Controller
         $deletedFiles = $request->input('deleted_files') ?? [];
 
         // Hitung akumulasi foto dan PDF (berkas lama yang tidak dihapus + berkas baru yang diunggah)
-        $imageExtensions = ['jpg', 'jpeg', 'png', 'webp', 'gif', 'bmp', 'svg', 'avif', 'heic', 'heif', 'tiff', 'jfif', 'ico'];
+        $imageExtensions = ['jpg', 'jpeg', 'png', 'webp', 'gif', 'bmp', 'avif', 'heic', 'heif', 'tiff', 'jfif', 'ico'];
         $imageCount = 0;
         $pdfCount = 0;
 

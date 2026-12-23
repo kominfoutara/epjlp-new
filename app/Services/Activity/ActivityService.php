@@ -141,7 +141,7 @@ class ActivityService
     protected function handleUploads(array $files): array
     {
         $saved = [];
-        $imageExtensions = ['jpg', 'jpeg', 'png', 'webp', 'gif', 'bmp', 'svg', 'avif', 'heic', 'heif', 'tiff', 'jfif', 'ico'];
+        $imageExtensions = ['jpg', 'jpeg', 'png', 'webp', 'gif', 'bmp', 'avif', 'heic', 'heif', 'tiff', 'jfif', 'ico'];
 
         foreach ($files as $file) {
             if ($file instanceof UploadedFile) {
