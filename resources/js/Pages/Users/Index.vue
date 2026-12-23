@@ -336,7 +336,7 @@ onUnmounted(() => {
             </div>
         </template>
 
-        <div class="max-w-7xl mx-auto space-y-4">
+        <div class="max-w-[1600px] mx-auto space-y-4">
             <!-- Filter Toolbar -->
             <div class="bg-white dark:bg-slate-900 rounded-xl p-4 border border-slate-200/80 dark:border-slate-800 shadow-xs space-y-3">
                 <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">

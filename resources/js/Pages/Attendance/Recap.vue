@@ -350,7 +350,7 @@ const refreshRecap = () => {
             </div>
         </template>
 
-        <div class="mx-auto max-w-[1500px] space-y-4 print:m-0 print:w-full print:max-w-none print:space-y-4 print:p-0">
+        <div class="mx-auto max-w-[1600px] space-y-6 print:m-0 print:w-full print:max-w-none print:space-y-4 print:p-0">
             <!-- ============================================================ -->
             <!-- KOP SURAT RESMI PEMPROV DKI (HANYA MUNCUL SAAT DICETAK)       -->
             <!-- ============================================================ -->

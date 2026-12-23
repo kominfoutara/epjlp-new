@@ -1053,7 +1053,7 @@ const formatDateIndo = (dateStr) => {
             </div>
         </template>
 
-        <div class="max-w-7xl mx-auto space-y-6">
+        <div class="max-w-[1600px] mx-auto space-y-6">
             <!-- 1. STATS & MONTH FILTER TOOLBAR -->
             <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
                 <!-- Periode Selector -->

@@ -92,7 +92,7 @@ const getRoleAvatarClass = (role) => {
             </div>
         </template>
 
-        <div class="max-w-7xl mx-auto space-y-6">
+        <div class="max-w-[1600px] mx-auto space-y-6">
             <!-- Filter Bar -->
             <div class="bg-white dark:bg-slate-900 p-4 sm:p-5 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-sm flex flex-col lg:flex-row lg:items-center justify-between gap-4">
                 <div class="flex flex-wrap items-center gap-3 flex-1">

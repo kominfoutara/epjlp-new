@@ -2,6 +2,22 @@
 @tailwind components;
 @tailwind utilities;
 
+/* Header modul mengikuti ukuran judul yang sama dengan dashboard. */
+.app-page-header h1,
+.app-page-header h2 {
+    font-size: 1.5rem;
+    line-height: 1.2;
+    font-weight: 800;
+    letter-spacing: -0.025em;
+}
+
+@media (min-width: 640px) {
+    .app-page-header h1,
+    .app-page-header h2 {
+        font-size: 1.875rem;
+    }
+}
+
 /* Sleek subtle scrollbar for sidebar navigation */
 .custom-scrollbar::-webkit-scrollbar {
     width: 4px;

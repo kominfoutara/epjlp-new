@@ -864,8 +864,10 @@ onUnmounted(() => {
             </transition>
 
             <!-- Page Header Slot -->
-            <div v-if="$slots.header" class="print:hidden border-b border-slate-200/80 bg-white px-4 sm:px-6 lg:px-8 py-5">
-                <slot name="header" />
+            <div v-if="$slots.header" class="print:hidden bg-slate-50 px-4 sm:px-6 lg:px-8 pt-6">
+                <div class="app-page-header mx-auto max-w-[1600px] rounded-2xl border border-slate-200/80 bg-white p-4 shadow-sm sm:p-6">
+                    <slot name="header" />
+                </div>
             </div>
 
             <!-- Main Page Slot -->

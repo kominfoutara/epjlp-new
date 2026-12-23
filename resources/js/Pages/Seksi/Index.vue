@@ -116,7 +116,7 @@ const deleteSeksi = (seksi) => {
             </div>
         </template>
 
-        <div class="max-w-7xl mx-auto space-y-6">
+        <div class="max-w-[1600px] mx-auto space-y-6">
             <!-- Filter & Search Toolbar -->
             <div class="bg-white dark:bg-slate-900 rounded-2xl p-4 sm:p-5 border border-slate-200/80 dark:border-slate-800 shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-4">
                 <div class="flex-1 flex flex-col sm:flex-row gap-3">

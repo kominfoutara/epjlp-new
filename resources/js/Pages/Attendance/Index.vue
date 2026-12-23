@@ -471,7 +471,7 @@ onUnmounted(() => {
             </div>
         </template>
 
-        <div class="max-w-7xl mx-auto space-y-6">
+        <div class="max-w-[1600px] mx-auto space-y-6">
             <!-- ============================================================ -->
             <!-- TAMPILAN PRESENSI UNTUK PEGAWAI PJLP                         -->
             <!-- ============================================================ -->

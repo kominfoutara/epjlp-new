@@ -303,7 +303,7 @@ onUnmounted(() => {
             </div>
         </template>
 
-        <div class="max-w-7xl mx-auto space-y-6">
+        <div class="max-w-[1600px] mx-auto space-y-6">
             <!-- 1. SUMMARY STATS CARDS -->
             <div class="grid grid-cols-2 sm:grid-cols-5 gap-3.5">
                 <!-- Total Aktivitas -->

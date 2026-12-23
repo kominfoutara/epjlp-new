@@ -3064,7 +3064,7 @@ const filteredSuperadminUsers = computed(() => {
         </div>
 
         <!-- ============================================================== -->
-        <div v-else class="space-y-6 max-w-7xl mx-auto">
+        <div v-else class="space-y-6 max-w-[1600px] mx-auto">
             <!-- QUICK ACTION SHORTCUTS FOR PJLP -->
             <div class="grid grid-cols-2 sm:grid-cols-4 gap-3">
                 <Link :href="route('activity.index')"
