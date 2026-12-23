@@ -1,5 +1,13 @@
 # Persiapan deployment e-Kinerja PJLP
 
+## Status optimasi 23 Desember 2026
+
+Daftar validasi aktivitas untuk admin/Kasudin/Kasi kini membaca aktivitas bulan terpilih sekali untuk seluruh pegawai yang lolos filter role, seksi, dan pencarian. Setiap baris pegawai masih memuat rincian aktivitas serta hitungan Menunggu, Disetujui/Diterima, dan Ditolak seperti sebelumnya. Parameter `bulan` pada daftar ini harus berformat `YYYY-MM`; input yang tidak valid ditolak. Pilihan kategori Dashboard Kinerja menggabungkan kategori master dengan kategori aktivitas pada periode yang sedang dipilih; kategori historis di luar periode tidak lagi ditawarkan sebagai filter periode tersebut. Contoh: ketika memilih Maret 2026, kategori yang hanya pernah dipakai pada Februari tidak muncul kecuali masih ada di master.
+
+Pemeriksaan lokal setelah perubahan: sintaks PHP dan build Vite berhasil. Test otomatis dan verifikasi browser belum dijalankan sesuai kebijakan proyek. Database lokal `ekinerja` mencatat semua 29 berkas migrasi saat ini sebagai sudah diterapkan, tetapi juga mencatat satu migrasi historis `2026_12_15_000001_create_hari_libur_table` yang berkasnya tidak ada di checkout ini. Status migrasi **target production** belum diperiksa. `.env` lokal berisi `APP_ENV=loclal`; siapkan `APP_ENV=production` secara manual pada target, jangan menyalin `.env` lokal. Sequence `absensi.id` telah diperbaiki hanya pada database lokal; lakukan audit sequence terikat pada target sebelum memakai Tarik Mesin.
+
+**Belum dapat dinyatakan siap deploy production** sampai target, migrasi, data, integrasi mesin, dan alur role diverifikasi sesuai bagian pemeriksaan di bawah. Build lokal bukan bukti perilaku runtime atau kesiapan server.
+
 Dokumen ini adalah daftar pekerjaan deployment, bukan catatan bahwa server production telah diverifikasi. Kode berjalan dengan PHP 8.2+, PostgreSQL, Composer, Node.js, Laravel 12, Inertia, dan Vue. Riwayat normalisasi dan keputusan data ada di `README.md` serta `rencana-migrasi-aktivitas-legacy.md`.
 
 ## Kondisi yang sudah diperiksa pada salinan `ekinerja`

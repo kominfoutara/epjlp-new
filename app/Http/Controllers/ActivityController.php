@@ -117,8 +117,8 @@ class ActivityController extends Controller
         if ($startDate && $endDate) {
             $baseQuery->whereBetween('tanggal', [$startDate, $endDate]);
         } elseif ($month) {
-            $baseQuery->whereYear('tanggal', (int) substr($month, 0, 4))
-                ->whereMonth('tanggal', (int) substr($month, 5, 2));
+            $monthStart = Carbon::createFromFormat('!Y-m', $month)->startOfMonth();
+            $baseQuery->whereBetween('tanggal', [$monthStart->toDateString(), $monthStart->copy()->endOfMonth()->toDateString()]);
         }
 
         // Filter seksi jika dipilih
@@ -229,8 +229,8 @@ class ActivityController extends Controller
         } elseif ($endDate) {
             $baseQuery->where('tanggal', '<=', $endDate);
         } elseif ($month && $month !== 'all') {
-            $baseQuery->whereYear('tanggal', (int) substr($month, 0, 4))
-                ->whereMonth('tanggal', (int) substr($month, 5, 2));
+            $monthStart = Carbon::createFromFormat('!Y-m', $month)->startOfMonth();
+            $baseQuery->whereBetween('tanggal', [$monthStart->toDateString(), $monthStart->copy()->endOfMonth()->toDateString()]);
         }
 
         // Jika Kasi: batasi otomatis hanya untuk pegawai di seksinya
@@ -739,6 +739,7 @@ class ActivityController extends Controller
      */
     protected function indexPjlpListForAdmin(Request $request, User $admin): Response
     {
+        $request->validate(['bulan' => ['sometimes', 'date_format:Y-m']]);
         $month = $request->input('bulan', Carbon::now()->format('Y-m'));
         $search = $request->input('search');
         $status = $request->input('status');
@@ -761,13 +762,16 @@ class ActivityController extends Controller
             });
         }
 
-        $pjlpUsers = $query->orderBy('role')->orderBy('nama_lengkap')->get()->map(function ($pjlp) use ($month) {
-            $activities = Activity::where('user_id', $pjlp->id)
-                ->whereYear('tanggal', (int) substr($month, 0, 4))
-                ->whereMonth('tanggal', (int) substr($month, 5, 2))
-                ->orderBy('tanggal', 'desc')
-                ->orderBy('jam_mulai', 'desc')
-                ->get();
+        $users = $query->with('seksiData')->orderBy('role')->orderBy('nama_lengkap')->get();
+        $monthStart = Carbon::createFromFormat('!Y-m', $month)->startOfMonth();
+        $activitiesByUser = $users->isEmpty() ? collect() : Activity::whereIn('user_id', $users->pluck('id'))
+            ->whereBetween('tanggal', [$monthStart->toDateString(), $monthStart->copy()->endOfMonth()->toDateString()])
+            ->orderBy('tanggal', 'desc')
+            ->orderBy('jam_mulai', 'desc')
+            ->get()->groupBy('user_id');
+
+        $pjlpUsers = $users->map(function ($pjlp) use ($activitiesByUser) {
+            $activities = $activitiesByUser->get($pjlp->id, collect());
 
             $totalAktivitas = $activities->count();
             $menungguCount = $activities->where('status_validasi', 'Menunggu')->count();
@@ -1604,7 +1608,7 @@ class ActivityController extends Controller
                 $seen[$key] = true;
 
                 $exists = Activity::where('user_id', $userId)
-                    ->whereDate('tanggal', $row['tanggal'])
+                    ->where('tanggal', $row['tanggal'])
                     ->where('jam_mulai', $row['jam_mulai'])
                     ->where('jam_selesai', $row['jam_selesai'])
                     ->where('kategori', $row['kategori'])
@@ -1618,7 +1622,7 @@ class ActivityController extends Controller
 
                 if (!isset($seqByDate[$row['tanggal']])) {
                     $seqByDate[$row['tanggal']] = (int) Activity::where('user_id', $userId)
-                        ->whereDate('tanggal', $row['tanggal'])
+                        ->where('tanggal', $row['tanggal'])
                         ->count();
                 }
                 $seqByDate[$row['tanggal']]++;

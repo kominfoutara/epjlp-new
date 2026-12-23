@@ -54,7 +54,7 @@ class ActivityLogController extends Controller
 
         // Statistics
         $totalLogs = (clone $baseQuery)->count();
-        $todayLogs = (clone $baseQuery)->whereDate('created_at', Carbon::today())->count();
+        $todayLogs = (clone $baseQuery)->where('created_at', '>=', Carbon::today())->where('created_at', '<', Carbon::tomorrow())->count();
         $sevenDaysLogs = (clone $baseQuery)->where('created_at', '>=', Carbon::now()->subDays(7))->count();
 
         // Module summary counts

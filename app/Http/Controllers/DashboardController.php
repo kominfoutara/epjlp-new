@@ -53,7 +53,8 @@ class DashboardController extends Controller
 
         if ($month && $month !== 'all') {
             $mFormatted = sprintf('%02d', (int) $month);
-            $attendanceQuery->whereMonth('tanggal', (int) $mFormatted);
+            $monthStart = Carbon::createFromDate($year, (int) $mFormatted, 1)->startOfMonth();
+            $attendanceQuery->whereBetween('tanggal', [$monthStart->toDateString(), $monthStart->copy()->endOfMonth()->toDateString()]);
         }
         $monthlyAttendances = $attendanceQuery->get(['keterangan']);
 
@@ -528,6 +529,7 @@ class DashboardController extends Controller
         }
 
         $usedCategories = Activity::whereIn('user_id', $pjlpUserIds)
+            ->whereBetween('tanggal', [$periodStart, $periodEnd])
             ->whereNotNull('kategori')
             ->distinct()
             ->pluck('kategori')

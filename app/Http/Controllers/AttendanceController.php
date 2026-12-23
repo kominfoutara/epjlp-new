@@ -76,8 +76,7 @@ class AttendanceController extends Controller
             }
             // Absensi pribadi PJLP untuk bulan terpilih (10 entri per halaman)
             $attendances = Attendance::where('pin', $user->pin)
-                ->whereYear('tanggal', (int) substr($month, 0, 4))
-                ->whereMonth('tanggal', (int) substr($month, 5, 2))
+                ->whereBetween('tanggal', [$monthStart->toDateString(), $monthEnd->toDateString()])
                 ->orderBy('tanggal', 'desc')
                 ->paginate(10)
                 ->withQueryString();
@@ -110,7 +109,7 @@ class AttendanceController extends Controller
 
             // Presensi realtime hari ini untuk PJLP login
             $todayAttendance = Attendance::where('pin', $user->pin)
-                ->whereDate('tanggal', $today)
+                ->where('tanggal', $today)
                 ->first();
 
             return Inertia::render('Attendance/Index', [
@@ -241,7 +240,7 @@ class AttendanceController extends Controller
 
         if ($user->isPjlp()) {
             $todayAttendance = Attendance::where('pin', $user->pin)
-                ->whereDate('tanggal', $today)
+                ->where('tanggal', $today)
                 ->first();
 
             return response()->json([
@@ -358,7 +357,7 @@ class AttendanceController extends Controller
         $scheduledOut = $user->jam_pulang ?: '16:00:00';
 
         $attendance = Attendance::where('pin', $user->pin)
-            ->whereDate('tanggal', $today)
+            ->where('tanggal', $today)
             ->first();
 
         if (!$attendance) {
@@ -537,8 +536,7 @@ class AttendanceController extends Controller
 
                 // Jika diakses dari halaman Absensi Harian, cari tanggal yang memiliki data di bulan tersebut
                 if (str_contains($request->header('referer', ''), '/absensi')) {
-                    $foundDate = Attendance::whereYear('tanggal', (int) substr($targetPeriode, 0, 4))
-                        ->whereMonth('tanggal', (int) substr($targetPeriode, 5, 2))->max('tanggal');
+                    $foundDate = Attendance::whereBetween('tanggal', ["{$targetPeriode}-01", Carbon::createFromFormat('!Y-m', $targetPeriode)->endOfMonth()->toDateString()])->max('tanggal');
                     $targetDate = $foundDate ?: sprintf('%04d-%02d-01', (int) $tahun, (int) $monthNum);
                     return redirect()->route('attendance.index', ['tanggal' => $targetDate])
                         ->with('success', $result['message'] . " (Menampilkan data tanggal {$targetDate})");
@@ -971,8 +969,9 @@ class AttendanceController extends Controller
         $userId = $user->isPjlp() ? $user->id : ($filters['user_id'] ?? null);
 
         $recap = $this->attendanceService->getMonthlyRecap($monthYear, $userId, $seksi);
-        $calculations = $recap->mapWithKeys(fn ($row) => [$row['user_id'] => $this->attendanceService->getMonthlyCalculation($monthYear, User::findOrFail($row['user_id']))]);
-        $recapSeksiId = $recap->count() === 1 ? User::findOrFail($recap->first()['user_id'])->seksi_id : null;
+        $recapUsers = User::whereIn('id', $recap->pluck('user_id'))->get()->keyBy('id');
+        $calculations = $recap->mapWithKeys(fn ($row) => [$row['user_id'] => $this->attendanceService->getMonthlyCalculation($monthYear, $recapUsers->get($row['user_id']))]);
+        $recapSeksiId = $recap->count() === 1 ? $recapUsers->get($recap->first()['user_id'])?->seksi_id : null;
 
         $pdf = Pdf::loadView('pdf.attendance_recap', [
             'recap' => $recap,

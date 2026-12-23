@@ -39,6 +39,8 @@ class ReminderController extends Controller
             }
         }
 
+        $periodStart = Carbon::createFromDate($year, $month, 1)->startOfMonth()->toDateString();
+        $periodEnd = Carbon::createFromDate($year, $month, 1)->endOfMonth()->toDateString();
         $dataAktivitasSudahValidasi = [];
         $dataAktivitasBelumValidasi = [];
         $dataAstik = [];
@@ -55,8 +57,7 @@ class ReminderController extends Controller
             $sudah = Activity::query()
                 ->where('user_id', $user->id)
                 ->whereIn('status_validasi', ['Disetujui', 'Diterima'])
-                ->whereYear('tanggal', $year)
-                ->whereMonth('tanggal', $month)
+                ->whereBetween('tanggal', [$periodStart, $periodEnd])
                 ->selectRaw('DATE(tanggal) as tanggal, COUNT(*) as jumlah_aktivitas')
                 ->groupByRaw('DATE(tanggal)')
                 ->orderByRaw('DATE(tanggal) asc')
@@ -67,8 +68,7 @@ class ReminderController extends Controller
             $belum = Activity::query()
                 ->where('user_id', $user->id)
                 ->where('status_validasi', 'Menunggu')
-                ->whereYear('tanggal', $year)
-                ->whereMonth('tanggal', $month)
+                ->whereBetween('tanggal', [$periodStart, $periodEnd])
                 ->selectRaw('DATE(tanggal) as tanggal, COUNT(*) as jumlah_aktivitas')
                 ->groupByRaw('DATE(tanggal)')
                 ->orderByRaw('DATE(tanggal) asc')
@@ -86,8 +86,7 @@ class ReminderController extends Controller
                 ->join('users', 'users.id', '=', 'aktivitas.user_id')
                 ->where('users.seksi_id', $seksiId)
                 ->whereIn('aktivitas.status_validasi', ['Disetujui', 'Diterima'])
-                ->whereYear('aktivitas.tanggal', $year)
-                ->whereMonth('aktivitas.tanggal', $month)
+                ->whereBetween('aktivitas.tanggal', [$periodStart, $periodEnd])
                 ->selectRaw('DATE(aktivitas.tanggal) as tanggal, COUNT(*) as jumlah_aktivitas')
                 ->groupByRaw('DATE(aktivitas.tanggal)')
                 ->orderByRaw('DATE(aktivitas.tanggal) asc')
@@ -99,8 +98,7 @@ class ReminderController extends Controller
                 ->join('users', 'users.id', '=', 'aktivitas.user_id')
                 ->where('users.seksi_id', $seksiId)
                 ->where('aktivitas.status_validasi', 'Menunggu')
-                ->whereYear('aktivitas.tanggal', $year)
-                ->whereMonth('aktivitas.tanggal', $month)
+                ->whereBetween('aktivitas.tanggal', [$periodStart, $periodEnd])
                 ->selectRaw('DATE(aktivitas.tanggal) as tanggal, COUNT(*) as jumlah_aktivitas')
                 ->groupByRaw('DATE(aktivitas.tanggal)')
                 ->orderByRaw('DATE(aktivitas.tanggal) asc')
@@ -117,8 +115,7 @@ class ReminderController extends Controller
                     ->join('users', 'users.id', '=', 'aktivitas.user_id')
                     ->where('users.seksi_id', Seksi::all()->first(fn (Seksi $item) => User::isSameSeksi($item->nama, $seksi))?->id ?? -1)
                     ->whereIn('aktivitas.status_validasi', $status)
-                    ->whereYear('aktivitas.tanggal', $year)
-                    ->whereMonth('aktivitas.tanggal', $month)
+                    ->whereBetween('aktivitas.tanggal', [$periodStart, $periodEnd])
                     ->selectRaw('DATE(aktivitas.tanggal) as tanggal, COUNT(*) as jumlah_aktivitas')
                     ->groupByRaw('DATE(aktivitas.tanggal)')
                     ->orderByRaw('DATE(aktivitas.tanggal) asc')

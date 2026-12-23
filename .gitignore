@@ -1,5 +1,6 @@
 *.log
 *.sql
+!/scripts/repair-absensi-sequence.sql
 *.sql.bak
 *.sqlite
 *.dump

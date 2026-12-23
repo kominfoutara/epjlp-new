@@ -15,6 +15,7 @@ use Illuminate\Support\Facades\Log;
 class AttendanceService
 {
     private array $monthlyCalculationCache = [];
+    private array $monthlyBatch = [];
 
     public function __construct(
         protected FingerprintSoapService $soapService,
@@ -268,10 +269,7 @@ class AttendanceService
     public function getMonthlyRecap(string $monthYear, ?int $userId = null, ?string $seksi = null): Collection
     {
         $holidayDates = $this->nationalHolidays->forYearOrPull((int) substr($monthYear, 0, 4))['dates'] ?? [];
-        $query = User::pjlp()->active()->with(['attendances' => function ($q) use ($monthYear) {
-            $q->whereYear('tanggal', (int) substr($monthYear, 0, 4))
-                ->whereMonth('tanggal', (int) substr($monthYear, 5, 2));
-        }]);
+        $query = User::pjlp()->active()->with('seksiData');
 
         if ($userId) {
             $query->where('id', $userId);
@@ -281,8 +279,30 @@ class AttendanceService
             $query->seksi($seksi);
         }
 
-        return $query->get()->map(function ($user) use ($holidayDates, $monthYear) {
-            $attendances = $user->attendances->reject(fn ($attendance) => isset($holidayDates[$attendance->tanggal->toDateString()]));
+        $users = $query->get();
+        if ($users->isEmpty()) return collect();
+
+        $start = Carbon::createFromFormat('!Y-m', $monthYear)->startOfMonth();
+        $end = $start->copy()->endOfMonth();
+        $ids = $users->pluck('id');
+        $pins = $users->pluck('pin')->filter()->unique();
+        $attendances = $pins->isEmpty() ? collect() : Attendance::whereIn('pin', $pins)
+            ->whereBetween('tanggal', [$start->toDateString(), $end->toDateString()])->get()->groupBy('pin');
+        $requests = DinasLuar::whereIn('user_id', $ids)
+            ->overlapsDates($start->toDateString(), $end->toDateString())
+            ->whereIn('status_verifikasi', ['Disetujui', 'Menunggu'])
+            ->orderByRaw("CASE WHEN status_verifikasi = 'Disetujui' THEN 0 ELSE 1 END")
+            ->get()->groupBy('user_id');
+        $activities = $holidayDates === [] ? collect() : Activity::whereIn('user_id', $ids)
+            ->whereBetween('tanggal', [$start->toDateString(), $end->toDateString()])
+            ->whereIn('status_validasi', ['Disetujui', 'Diterima'])
+            ->whereNotNull('kategori_aktivitas_id')
+            ->get(['user_id', 'tanggal', 'jam_mulai', 'jam_selesai'])->groupBy('user_id');
+        $this->monthlyBatch[$monthYear] = compact('ids', 'attendances', 'requests', 'activities');
+
+        return $users->map(function ($user) use ($holidayDates, $monthYear, $attendances) {
+            $records = $attendances->get($user->pin, collect())
+                ->reject(fn ($attendance) => isset($holidayDates[$attendance->tanggal->toDateString()]));
             $days = collect($this->getMonthlyCalculation($monthYear, $user)['days'])->reject(fn ($day) => $day['is_holiday']);
 
             return [
@@ -297,7 +317,7 @@ class AttendanceService
                 'total_cuti' => $days->where('status_code', 'CUTI')->count(),
                 'total_izin' => $days->filter(fn ($day) => str_starts_with($day['status_code'] ?? '', 'IZIN') && !str_ends_with($day['status_code'], ' (Menunggu)'))->count(),
                 'total_alpa' => $days->filter(fn ($day) => $day['is_missing'])->count(),
-                'records' => $attendances,
+                'records' => $records,
             ];
         });
     }
@@ -311,8 +331,12 @@ class AttendanceService
         }
         $start = Carbon::createFromFormat('!Y-m', $monthYear)->startOfMonth();
         $end = $start->copy()->endOfMonth()->min(Carbon::today());
-        $records = $user->pin ? Attendance::where('pin', $user->pin)->whereBetween('tanggal', [$start->toDateString(), $end->toDateString()])->get()->keyBy(fn ($a) => $a->tanggal->toDateString()) : collect();
-        $requests = DinasLuar::where('user_id', $user->id)
+        $batch = $this->monthlyBatch[$monthYear] ?? null;
+        if ($batch && ! $batch['ids']->contains($user->id)) $batch = null;
+        $records = $batch
+            ? $batch['attendances']->get($user->pin, collect())->filter(fn ($a) => $a->tanggal->toDateString() <= $end->toDateString())->keyBy(fn ($a) => $a->tanggal->toDateString())
+            : ($user->pin ? Attendance::where('pin', $user->pin)->whereBetween('tanggal', [$start->toDateString(), $end->toDateString()])->get()->keyBy(fn ($a) => $a->tanggal->toDateString()) : collect());
+        $requests = $batch ? $batch['requests']->get($user->id, collect()) : DinasLuar::where('user_id', $user->id)
             ->overlapsDates($start->toDateString(), $end->toDateString())
             ->whereIn('status_verifikasi', ['Disetujui', 'Menunggu'])
             ->orderByRaw("CASE WHEN status_verifikasi = 'Disetujui' THEN 0 ELSE 1 END")
@@ -325,11 +349,11 @@ class AttendanceService
         }
         $requests = collect($requestsByDate)->map(fn ($items) => collect($items));
         $holidayDates = $this->nationalHolidays->forYearOrPull($start->year)['dates'] ?? [];
-        $approvedHolidayActivities = $holidayDates === [] ? collect() : Activity::where('user_id', $user->id)
+        $approvedHolidayActivities = $holidayDates === [] ? collect() : ($batch ? $batch['activities']->get($user->id, collect()) : Activity::where('user_id', $user->id)
             ->whereBetween('tanggal', [$start->toDateString(), $end->toDateString()])
             ->whereIn('status_validasi', ['Disetujui', 'Diterima'])
             ->whereNotNull('kategori_aktivitas_id')
-            ->get(['tanggal', 'jam_mulai', 'jam_selesai'])
+            ->get(['tanggal', 'jam_mulai', 'jam_selesai']))
             ->groupBy(fn ($activity) => $activity->tanggal->toDateString());
         $days = [];
         $totals = ['work_days' => 0, 'complete' => 0, 'incomplete' => 0, 'missing' => 0, 'holidays' => 0, 'late' => 0, 'early' => 0, 'compensation' => 0, 'compensation_used' => 0, 'compensation_balance' => 0, 'time_deduction' => 0, 'absence_deduction' => 0, 'total_deduction' => 0, 'scheduled_seconds' => 0];
@@ -546,7 +570,7 @@ class AttendanceService
         $userIds = $users->pluck('id')->values();
 
         // Absensi harian (pada tanggal spesifik $date)
-        $attendances = Attendance::whereIn('pin', $pins)->whereDate('tanggal', $date)->get()->keyBy('pin');
+        $attendances = Attendance::whereIn('pin', $pins)->where('tanggal', $date)->get()->keyBy('pin');
         $dinasLuars = \App\Models\DinasLuar::whereIn('user_id', $userIds)
             ->coversDate($date)
             ->where('status_verifikasi', 'Disetujui')
